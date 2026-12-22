@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Shield, Heart, Volume2, VolumeX, Map as MapIcon, Backpack, LogOut, Zap } from 'lucide-react';
+import { Shield, Heart, Volume2, VolumeX, Map as MapIcon, Backpack, LogOut, Zap, Maximize2, Minimize2 } from 'lucide-react';
 import type { BrHudSnapshot } from '../game/brWorld';
 import { BRIDGE_DEFS, CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, ISLAND_DEFS, ROAD_SEGMENTS } from '../game/terrain';
 import { WEAPON_BY_ID } from '../game/weapons';
@@ -8,6 +8,9 @@ import type { GraphicsQuality } from '../game/netTypes';
 
 interface BrHudProps {
   hud: BrHudSnapshot;
+  isTouchDevice?: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   onSelectSlot: (idx: number) => void;
   onToggleMute: () => void;
   onCycleGraphics: (q: GraphicsQuality) => void;
@@ -83,6 +86,9 @@ function VirtualJoystick({ onMove }: { onMove: (x: number, y: number) => void })
 
 export function BrHud({
   hud,
+  isTouchDevice = false,
+  isFullscreen = false,
+  onToggleFullscreen,
   onSelectSlot,
   onToggleMute,
   onCycleGraphics,
@@ -218,7 +224,7 @@ export function BrHud({
   const armorColors: Record<number, string> = { 0: 'text-stone-600', 1: 'text-emerald-400', 2: 'text-sky-400', 3: 'text-rose-400' };
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none select-none text-stone-100">
+    <div className="absolute inset-0 z-10 pointer-events-none select-none text-stone-100">
       {/* Damage flash vignette */}
       {hud.damageFlash > 0.02 && (
         <div
@@ -228,8 +234,8 @@ export function BrHud({
       )}
 
       {/* Top Left: Killfeed & Blue Zone Alert */}
-      <div className="absolute top-4 left-4 space-y-2 max-w-xs">
-        <div className="flex items-center gap-2 pointer-events-auto flex-wrap">
+      <div className="absolute top-3 left-3 space-y-2 max-w-md">
+        <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
           <div className="px-2 py-1 bg-white text-zinc-900 font-bold text-xs tracking-tight border border-red-600/40" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
             AURA <span className="text-red-600">BOYES</span>
           </div>
@@ -254,6 +260,11 @@ export function BrHud({
           <button onClick={onToggleMute} className="p-1.5 bg-zinc-950/80 border border-white/15 hover:border-red-500 cursor-pointer">
             {hud.muted ? <VolumeX className="w-3.5 h-3.5 text-stone-400" /> : <Volume2 className="w-3.5 h-3.5 text-red-500" />}
           </button>
+          {onToggleFullscreen && (
+            <button onClick={onToggleFullscreen} className="p-1.5 bg-zinc-950/80 border border-white/15 hover:border-red-500 cursor-pointer" title="Toggle Fullscreen">
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-white" /> : <Maximize2 className="w-3.5 h-3.5 text-white" />}
+            </button>
+          )}
           <button onClick={onLeaveMatch} className="px-2 py-1.5 bg-red-600/90 hover:bg-red-600 border border-red-500 text-xs font-mono flex items-center gap-1 cursor-pointer" title="Exit to Lobby">
             <LogOut className="w-3.5 h-3.5 text-white" />
             <span className="hidden sm:inline">Exit</span>
@@ -452,88 +463,95 @@ export function BrHud({
       </div>
 
       {/* Compact Desktop Controls Legend + Skill Hotkey */}
-      <div className="hidden lg:flex flex-col items-end gap-2 absolute bottom-4 right-4">
-        <button
-          type="button"
-          onClick={() => onTouchAction('skill')}
-          disabled={hud.skillCooldown > 0}
-          className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 bg-white text-zinc-900 border-2 shadow-lg font-bold text-xs game-btn disabled:opacity-65"
-          style={{
-            borderColor: hud.skillAccentHex,
-            boxShadow: hud.skillCooldown <= 0 ? `0 0 18px ${hud.skillAccentHex}55` : undefined,
-          }}
-        >
-          <Zap className="w-4 h-4" style={{ color: hud.skillAccentHex }} />
-          <span>[G] {hud.skillShortLabel}</span>
-          {hud.skillCooldown > 0 && (
-            <span className="font-mono tabular-nums text-zinc-500">{hud.skillCooldown.toFixed(1)}s</span>
-          )}
-        </button>
-        <div className="text-[10px] font-mono text-stone-300 bg-zinc-950/78 border border-white/12 px-2.5 py-1.5 leading-relaxed">
-          <div>WASD Move · Shift Run · G Skill</div>
-          <div>C Sit · Z Lay · X Roll · Space Jump</div>
-          <div>LMB Fire · RMB ADS · R Reload · F Car</div>
-        </div>
-      </div>
-
-      {/* Mobile Touch Look Surface (Right Half) */}
-      <div
-        className="md:hidden fixed inset-y-24 right-0 w-1/2 pointer-events-auto touch-none"
-        onPointerDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          lookTouchRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-        }}
-        onPointerMove={(e) => {
-          const cur = lookTouchRef.current;
-          if (!cur || cur.id !== e.pointerId) return;
-          onTouchLook(e.clientX - cur.x, e.clientY - cur.y);
-          cur.x = e.clientX;
-          cur.y = e.clientY;
-        }}
-        onPointerUp={() => { lookTouchRef.current = null; }}
-        onPointerCancel={() => { lookTouchRef.current = null; }}
-      />
-
-      {/* Left Thumb: Analog Virtual Joystick */}
-      <div className="md:hidden absolute bottom-32 left-4 pointer-events-auto z-20">
-        <VirtualJoystick onMove={onTouchMove} />
-      </div>
-
-      {/* Right Thumb: Fire, Skill (Nahiyan Football Kick), ADS, Reload & Stance */}
-      <div className="md:hidden absolute bottom-32 right-3 flex flex-col items-end gap-2 pointer-events-auto z-20">
-        <div className="flex items-center gap-2">
+      {!isTouchDevice && (
+        <div className="hidden lg:flex flex-col items-end gap-2 absolute bottom-4 right-4">
           <button
             type="button"
             onClick={() => onTouchAction('skill')}
             disabled={hud.skillCooldown > 0}
-            className="w-16 h-16 rounded-full bg-white text-zinc-900 font-bold text-[10px] border-2 shadow-lg flex flex-col items-center justify-center disabled:opacity-65 active:scale-95 transition-transform"
+            className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 bg-white text-zinc-900 border-2 shadow-lg font-bold text-xs game-btn disabled:opacity-65"
             style={{
               borderColor: hud.skillAccentHex,
-              boxShadow: hud.skillCooldown <= 0 ? `0 0 18px ${hud.skillAccentHex}88` : undefined,
+              boxShadow: hud.skillCooldown <= 0 ? `0 0 18px ${hud.skillAccentHex}55` : undefined,
             }}
           >
             <Zap className="w-4 h-4" style={{ color: hud.skillAccentHex }} />
-            <span className="leading-none mt-0.5">{hud.skillCooldown > 0 ? `${hud.skillCooldown.toFixed(0)}s` : hud.skillShortLabel}</span>
+            <span>[G] {hud.skillShortLabel}</span>
+            {hud.skillCooldown > 0 && (
+              <span className="font-mono tabular-nums text-zinc-500">{hud.skillCooldown.toFixed(1)}s</span>
+            )}
           </button>
-          <button
-            type="button"
-            onPointerDown={() => onTouchAction('fireStart')}
-            onPointerUp={() => onTouchAction('fireEnd')}
-            onPointerCancel={() => onTouchAction('fireEnd')}
-            className="w-20 h-20 rounded-full bg-red-600 text-white font-bold text-sm border-2 border-white shadow-xl active:scale-95 transition-transform"
-          >
-            FIRE
-          </button>
+          <div className="text-[10px] font-mono text-stone-300 bg-zinc-950/78 border border-white/12 px-2.5 py-1.5 leading-relaxed">
+            <div>WASD Move · Shift Run · G Skill</div>
+            <div>C Sit · Z Lay · X Roll · Space Jump</div>
+            <div>LMB Fire · RMB ADS · R Reload · F Car</div>
+          </div>
         </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          <button onClick={() => onTouchAction('adsToggle')} className="px-2.5 py-2 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">ADS</button>
-          <button onClick={() => onTouchAction('reload')} className="px-2.5 py-2 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">RLD</button>
-          <button onClick={() => onTouchAction('jump')} className="px-2.5 py-2 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">JMP</button>
-          <button onClick={() => onTouchAction('sit')} className="px-2.5 py-2 bg-zinc-950/80 text-white border border-white/25 text-[10px]">SIT</button>
-          <button onClick={() => onTouchAction('lay')} className="px-2.5 py-2 bg-zinc-950/80 text-white border border-white/25 text-[10px]">LAY</button>
-          <button onClick={() => onTouchAction('roll')} className="px-2.5 py-2 bg-zinc-950/80 text-white border border-white/25 text-[10px]">ROLL</button>
-        </div>
-      </div>
+      )}
+
+      {/* Touch Controls (shown on phones/tablets even in wide 16:9 landscape!) */}
+      {isTouchDevice && (
+        <>
+          {/* Mobile Touch Look Surface (Right Half) */}
+          <div
+            className="absolute inset-y-20 right-0 w-1/2 pointer-events-auto touch-none"
+            onPointerDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              lookTouchRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+            }}
+            onPointerMove={(e) => {
+              const cur = lookTouchRef.current;
+              if (!cur || cur.id !== e.pointerId) return;
+              onTouchLook(e.clientX - cur.x, e.clientY - cur.y);
+              cur.x = e.clientX;
+              cur.y = e.clientY;
+            }}
+            onPointerUp={() => { lookTouchRef.current = null; }}
+            onPointerCancel={() => { lookTouchRef.current = null; }}
+          />
+
+          {/* Left Thumb: Analog Virtual Joystick */}
+          <div className="absolute bottom-24 left-4 pointer-events-auto z-20">
+            <VirtualJoystick onMove={onTouchMove} />
+          </div>
+
+          {/* Right Thumb: Fire, Skill (Nahiyan Football Kick), ADS, Reload & Stance */}
+          <div className="absolute bottom-24 right-3 flex flex-col items-end gap-2 pointer-events-auto z-20">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onTouchAction('skill')}
+                disabled={hud.skillCooldown > 0}
+                className="w-14 h-14 rounded-full bg-white text-zinc-900 font-bold text-[10px] border-2 shadow-lg flex flex-col items-center justify-center disabled:opacity-65 active:scale-95 transition-transform"
+                style={{
+                  borderColor: hud.skillAccentHex,
+                  boxShadow: hud.skillCooldown <= 0 ? `0 0 18px ${hud.skillAccentHex}88` : undefined,
+                }}
+              >
+                <Zap className="w-4 h-4" style={{ color: hud.skillAccentHex }} />
+                <span className="leading-none mt-0.5">{hud.skillCooldown > 0 ? `${hud.skillCooldown.toFixed(0)}s` : hud.skillShortLabel}</span>
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => onTouchAction('fireStart')}
+                onPointerUp={() => onTouchAction('fireEnd')}
+                onPointerCancel={() => onTouchAction('fireEnd')}
+                className="w-18 h-18 rounded-full bg-red-600 text-white font-bold text-sm border-2 border-white shadow-xl active:scale-95 transition-transform"
+              >
+                FIRE
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button onClick={() => onTouchAction('adsToggle')} className="px-2 py-1.5 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">ADS</button>
+              <button onClick={() => onTouchAction('reload')} className="px-2 py-1.5 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">RLD</button>
+              <button onClick={() => onTouchAction('jump')} className="px-2 py-1.5 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">JMP</button>
+              <button onClick={() => onTouchAction('sit')} className="px-2 py-1.5 bg-zinc-950/80 text-white border border-white/25 text-[10px]">SIT</button>
+              <button onClick={() => onTouchAction('lay')} className="px-2 py-1.5 bg-zinc-950/80 text-white border border-white/25 text-[10px]">LAY</button>
+              <button onClick={() => onTouchAction('roll')} className="px-2 py-1.5 bg-zinc-950/80 text-white border border-white/25 text-[10px]">ROLL</button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

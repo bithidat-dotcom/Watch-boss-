@@ -6,6 +6,8 @@ import {
   Crosshair,
   Lock,
   LogOut,
+  Maximize2,
+  Minimize2,
   Plus,
   RefreshCw,
   Search,
@@ -43,6 +45,8 @@ interface LobbyOverlayProps {
   rosterId: AuraRosterId;
   previewWeaponId: string;
   graphicsQuality: GraphicsQuality;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   onSelectRoster: (id: AuraRosterId) => void;
   onPreviewWeaponChange: (weaponId: string) => void;
   onRegisterProfile: (username: string) => void;
@@ -138,6 +142,11 @@ function StatBar({
   );
 }
 
+/**
+ * Fixed 1280x720 16:9 Stage Lobby:
+ * Every button, mode pill, character sprite, pedestal, and weapon card sits at exact pixel coordinates
+ * so resizing or switching preview windows NEVER shifts buttons or alters character size.
+ */
 export function LobbyOverlay({
   connected,
   rooms,
@@ -151,6 +160,8 @@ export function LobbyOverlay({
   rosterId,
   previewWeaponId,
   graphicsQuality,
+  isFullscreen = false,
+  onToggleFullscreen,
   onSelectRoster,
   onPreviewWeaponChange,
   onRegisterProfile,
@@ -272,7 +283,7 @@ export function LobbyOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-20 flex flex-col justify-between overflow-hidden game-surface-locked bg-zinc-950 text-white"
+      className="relative w-[1280px] h-[720px] overflow-hidden game-surface-locked bg-zinc-950 text-white"
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
     >
@@ -298,191 +309,198 @@ export function LobbyOverlay({
         />
       )}
 
-      {/* ==================== MAIN OPEN LOBBY ==================== */}
+      {/* ==================== MAIN OPEN LOBBY (FIXED 1280x720) ==================== */}
       {activeView === 'main' && (
         <>
-          {/* Clean Floating Top-Right Utility Strip (leaves top-left WATCH BOSS mark open) */}
-          <header className="relative z-20 flex items-center justify-end gap-3 px-4 sm:px-6 pt-3.5">
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="hidden sm:flex items-center bg-black/55 backdrop-blur-md border border-white/15 p-0.5 gap-0.5">
-                {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => fireClick(`gfx_${q}`, () => onGraphicsChange(q))}
-                    className={`px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap game-btn ${
-                      graphicsQuality === q
-                        ? 'bg-red-600 text-white'
-                        : 'text-zinc-300 hover:text-white'
-                    }`}
-                  >
-                    {q === 'low' ? 'Low' : q === 'medium' ? 'Med' : 'High'}
-                  </button>
-                ))}
-              </div>
-
+          {/* Top-Right Utility Strip (fixed position, leaves top-left WATCH BOSS open) */}
+          <header className="absolute top-[16px] right-[24px] z-20 flex items-center gap-[10px]">
+            {onToggleFullscreen && (
               <button
                 type="button"
-                onClick={() => fireClick('open_rooms', () => setActiveView('rooms'))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white whitespace-nowrap shrink-0 game-btn"
+                onClick={() => fireClick('fullscreen', onToggleFullscreen)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap game-btn"
+                title="Toggle Fullscreen"
               >
-                <Users className="w-3.5 h-3.5 text-lime-400" />
-                <span>{currentRoom ? `Room ${currentRoom.code}` : `Rooms (${rooms.length})`}</span>
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-lime-400" /> : <Maximize2 className="w-3.5 h-3.5 text-lime-400" />}
+                <span>{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
               </button>
+            )}
 
-              <span className="hidden md:inline-block px-2.5 py-1.5 bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-medium text-zinc-200 whitespace-nowrap">
-                {connected ? 'Online' : 'Syncing'}
-              </span>
+            <div className="flex items-center bg-black/55 backdrop-blur-md border border-white/15 p-0.5 gap-0.5">
+              {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => fireClick(`gfx_${q}`, () => onGraphicsChange(q))}
+                  className={`px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap game-btn ${
+                    graphicsQuality === q
+                      ? 'bg-red-600 text-white'
+                      : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {q === 'low' ? 'Low' : q === 'medium' ? 'Med' : 'High'}
+                </button>
+              ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => fireClick('open_rooms', () => setActiveView('rooms'))}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white whitespace-nowrap game-btn"
+            >
+              <Users className="w-3.5 h-3.5 text-lime-400" />
+              <span>{currentRoom ? `Room ${currentRoom.code}` : `Rooms (${rooms.length})`}</span>
+            </button>
+
+            <span className="px-2.5 py-1.5 bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-medium text-zinc-200 whitespace-nowrap">
+              {connected ? 'Online' : 'Syncing'}
+            </span>
           </header>
 
-          {/* Center-Left Hero Stage — Active Character standing cleanly on the glowing asphalt pad */}
-          <main className="relative z-10 flex-1 flex items-end justify-center lg:justify-start lg:pl-[12%] xl:pl-[14%] px-4 min-h-0">
-            <div className="w-full max-w-[380px] sm:max-w-[430px] h-[94%] max-h-[550px] flex items-end justify-center pb-1">
-              <AuraCharacterSprite rosterId={rosterId} className="w-full h-full" />
-            </div>
+          {/* Fixed Center-Left Hero Character standing cleanly on the glowing asphalt pad */}
+          <div className="absolute left-[145px] bottom-[92px] w-[335px] h-[475px] z-10 pointer-events-none flex items-end justify-center">
+            <AuraCharacterSprite rosterId={rosterId} className="w-full h-full" />
+          </div>
 
-            {/* Minimal floating Room banner only if inside a waiting room */}
-            {currentRoom && (
-              <div className="absolute right-4 sm:right-6 top-6 bg-black/68 backdrop-blur-md border border-white/18 p-3.5 w-60 space-y-2.5 shadow-2xl">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-lime-400">
-                      {MODE_INFO[currentRoom.mode]?.short} Room
-                    </div>
-                    <div className="text-sm font-bold text-white truncate">{currentRoom.name}</div>
+          {/* Waiting Room Card (only when inside a multiplayer room) */}
+          {currentRoom && (
+            <div className="absolute right-[24px] top-[72px] w-[245px] z-20 bg-black/72 backdrop-blur-md border border-white/18 p-3.5 space-y-2.5 shadow-2xl">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-lime-400">
+                    {MODE_INFO[currentRoom.mode]?.short} Room
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => fireClick('copy_code', handleCopyCode)}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-white/10 text-[11px] font-mono text-white game-btn"
-                  >
-                    {currentRoom.code}
-                    {copiedCode ? <Check className="w-3 h-3 text-lime-400" /> : <Copy className="w-3 h-3" />}
-                  </button>
-                </div>
-                <div className="text-xs text-zinc-300 tabular-nums">
-                  {currentRoom.players.length}/{currentRoom.maxPlayers} players
-                  {currentRoom.mode !== 'explore' ? ` · +${currentRoom.botsCount} bots` : ''}
+                  <div className="text-sm font-bold text-white truncate">{currentRoom.name}</div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => fireClick('leave_room', onLeaveRoom)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 bg-white/10 hover:bg-white/20 text-xs font-semibold text-white game-btn"
+                  onClick={() => fireClick('copy_code', handleCopyCode)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-white/10 text-[11px] font-mono text-white game-btn"
                 >
-                  <LogOut className="w-3.5 h-3.5" /> Leave Room
+                  {currentRoom.code}
+                  {copiedCode ? <Check className="w-3 h-3 text-lime-400" /> : <Copy className="w-3 h-3" />}
                 </button>
               </div>
-            )}
-          </main>
+              <div className="text-xs text-zinc-300 tabular-nums">
+                {currentRoom.players.length}/{currentRoom.maxPlayers} players
+                {currentRoom.mode !== 'explore' ? ` · +${currentRoom.botsCount} bots` : ''}
+              </div>
+              <button
+                type="button"
+                onClick={() => fireClick('leave_room', onLeaveRoom)}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 bg-white/10 hover:bg-white/20 text-xs font-semibold text-white game-btn"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Leave Room
+              </button>
+            </div>
+          )}
 
-          {/* Bottom Dock: Left Fighter/Mode Switcher + Right Cutout Game Buttons */}
-          <footer className="relative z-20 flex flex-col sm:flex-row items-center sm:items-end justify-between gap-3 px-4 sm:px-6 pb-3 sm:pb-5">
-            <div className="flex flex-col items-center sm:items-start gap-2">
-              <div className="flex items-baseline gap-2.5 hud-text-shadow bg-black/45 backdrop-blur-sm border border-white/15 px-3 py-1.5">
-                <span
-                  className="text-2xl sm:text-3xl font-bold tracking-tight text-white leading-none"
-                  style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+          {/* Fixed Bottom-Left Fighter Plate & Mode Bar */}
+          <div className="absolute left-[28px] bottom-[22px] z-20 flex flex-col items-start gap-[8px]">
+            <div className="flex items-baseline gap-2.5 hud-text-shadow bg-black/50 backdrop-blur-sm border border-white/15 px-3 py-1.5">
+              <span
+                className="text-[28px] font-bold tracking-tight text-white leading-none"
+                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+              >
+                {activeRoster.name.toUpperCase()}
+              </span>
+              <span className="text-xs font-bold text-lime-400 uppercase tracking-wide">
+                {equippedGunLabel}
+              </span>
+            </div>
+
+            <div className="flex items-center bg-black/62 backdrop-blur-md border border-white/20 p-1 gap-1 shadow-lg">
+              {(['islands_br', 'friendly', 'explore'] as MapMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => fireClick(`mode_${m}`, () => setMode(m))}
+                  className={`px-4 py-1.5 text-xs font-bold transition-colors whitespace-nowrap game-btn ${
+                    mode === m
+                      ? 'bg-red-600 text-white shadow-sm'
+                      : 'text-zinc-200 hover:text-white hover:bg-white/10'
+                  }`}
+                  style={{ fontFamily: "'Barlow Condensed', sans-serif", letterSpacing: '0.06em' }}
                 >
-                  {activeRoster.name.toUpperCase()}
-                </span>
-                <span className="text-xs font-bold text-lime-400 uppercase tracking-wide">
-                  {equippedGunLabel}
-                </span>
-              </div>
-
-              <div className="flex items-center bg-black/60 backdrop-blur-md border border-white/20 p-1 gap-1 shadow-lg">
-                {(['islands_br', 'friendly', 'explore'] as MapMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => fireClick(`mode_${m}`, () => setMode(m))}
-                    className={`px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap game-btn ${
-                      mode === m
-                        ? 'bg-red-600 text-white shadow-sm'
-                        : 'text-zinc-200 hover:text-white hover:bg-white/10'
-                    }`}
-                    style={{ fontFamily: "'Barlow Condensed', sans-serif", letterSpacing: '0.06em' }}
-                  >
-                    {MODE_INFO[m].short}
-                  </button>
-                ))}
-              </div>
+                  {MODE_INFO[m].short}
+                </button>
+              ))}
             </div>
+          </div>
 
-            <div className="flex items-end justify-center gap-3 sm:gap-5">
-              <button
-                type="button"
-                aria-label="Open Character Lobby"
-                onClick={openCharactersLobby}
+          {/* Fixed Bottom-Right Cutout Game Buttons */}
+          <div className="absolute right-[28px] bottom-[20px] z-20 flex items-end gap-[18px]">
+            <button
+              type="button"
+              aria-label="Open Character Lobby"
+              onClick={openCharactersLobby}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`relative w-[94px] h-[94px] bg-transparent border-0 p-0 game-btn game-surface-locked drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)] ${
+                clickedBtn === 'btn_characters' ? 'game-btn-clicked' : ''
+              }`}
+            >
+              <img
+                src={BTN_CHARACTERS_PATH}
+                alt="Characters Loadout"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onDragStart={(e) => e.preventDefault()}
                 onContextMenu={(e) => e.preventDefault()}
-                className={`relative w-20 h-20 sm:w-24 sm:h-24 bg-transparent border-0 p-0 game-btn game-surface-locked drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)] ${
-                  clickedBtn === 'btn_characters' ? 'game-btn-clicked' : ''
-                }`}
-              >
-                <img
-                  src={BTN_CHARACTERS_PATH}
-                  alt="Characters Loadout"
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  onDragStart={(e) => e.preventDefault()}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className="w-full h-full object-contain game-img-locked"
-                />
-              </button>
+                className="w-full h-full object-contain game-img-locked"
+              />
+            </button>
 
-              <button
-                type="button"
-                aria-label="Open Gun Lobby"
-                onClick={openWeaponsLobby}
+            <button
+              type="button"
+              aria-label="Open Gun Lobby"
+              onClick={openWeaponsLobby}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`relative w-[94px] h-[94px] bg-transparent border-0 p-0 game-btn game-surface-locked drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)] ${
+                clickedBtn === 'btn_weapons' ? 'game-btn-clicked' : ''
+              }`}
+            >
+              <img
+                src={BTN_WEAPONS_PATH}
+                alt="Weapons Armory"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onDragStart={(e) => e.preventDefault()}
                 onContextMenu={(e) => e.preventDefault()}
-                className={`relative w-20 h-20 sm:w-24 sm:h-24 bg-transparent border-0 p-0 game-btn game-surface-locked drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)] ${
-                  clickedBtn === 'btn_weapons' ? 'game-btn-clicked' : ''
-                }`}
-              >
-                <img
-                  src={BTN_WEAPONS_PATH}
-                  alt="Weapons Armory"
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  onDragStart={(e) => e.preventDefault()}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className="w-full h-full object-contain game-img-locked"
-                />
-              </button>
+                className="w-full h-full object-contain game-img-locked"
+              />
+            </button>
 
-              <button
-                type="button"
-                aria-label={`Start ${MODE_INFO[mode].label}`}
-                disabled={Boolean(currentRoom && !isHost)}
-                onClick={() => fireClick('btn_start_match', handleStart)}
+            <button
+              type="button"
+              aria-label={`Start ${MODE_INFO[mode].label}`}
+              disabled={Boolean(currentRoom && !isHost)}
+              onClick={() => fireClick('btn_start_match', handleStart)}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`relative w-[238px] h-[108px] bg-transparent border-0 p-0 disabled:opacity-55 game-btn game-surface-locked drop-shadow-[0_12px_26px_rgba(132,204,22,0.45)] ${
+                clickedBtn === 'btn_start_match' ? 'game-btn-clicked' : ''
+              }`}
+            >
+              <img
+                src={BTN_START_MATCH_PATH}
+                alt="Start Match"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onDragStart={(e) => e.preventDefault()}
                 onContextMenu={(e) => e.preventDefault()}
-                className={`relative w-44 sm:w-60 h-20 sm:h-28 bg-transparent border-0 p-0 disabled:opacity-55 game-btn game-surface-locked drop-shadow-[0_12px_26px_rgba(132,204,22,0.45)] ${
-                  clickedBtn === 'btn_start_match' ? 'game-btn-clicked' : ''
-                }`}
-              >
-                <img
-                  src={BTN_START_MATCH_PATH}
-                  alt="Start Match"
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  onDragStart={(e) => e.preventDefault()}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className="w-full h-full object-contain game-img-locked"
-                />
-              </button>
-            </div>
-          </footer>
+                className="w-full h-full object-contain game-img-locked"
+              />
+            </button>
+          </div>
         </>
       )}
 
-      {/* ==================== CHARACTER LOBBY ==================== */}
+      {/* ==================== CHARACTER LOBBY (FIXED 1280x720) ==================== */}
       {activeView === 'characters' && (
-        <div className="relative z-30 flex flex-col w-full h-full justify-between">
-          {/* Showroom Top Navigation Bar (keeps WATCH BOSS logo unobstructed on left) */}
-          <header className="flex items-center justify-between px-4 sm:px-6 pt-3 pb-2">
-            <div className="w-24 sm:w-36 shrink-0" />
-            <nav className="flex items-center gap-1.5 sm:gap-2 bg-black/65 backdrop-blur-md border border-white/15 px-2 py-1 shadow-xl">
+        <div className="relative z-30 w-full h-full">
+          {/* Top Navigation Bar */}
+          <header className="absolute top-[14px] left-[28px] right-[28px] z-30 flex items-center justify-between">
+            <div className="w-[150px] shrink-0" />
+            <nav className="flex items-center gap-1.5 bg-black/68 backdrop-blur-md border border-white/15 px-2 py-1 shadow-xl">
               <button
                 type="button"
                 onClick={() => fireClick('nav_lobby_c', () => setActiveView('main'))}
@@ -507,144 +525,147 @@ export function LobbyOverlay({
               <button
                 type="button"
                 onClick={() => fireClick('nav_rooms_c', () => setActiveView('rooms'))}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold tracking-wider text-zinc-200 hover:text-white hover:bg-white/10 game-btn"
+                className="px-3 py-1.5 text-xs font-bold tracking-wider text-zinc-200 hover:text-white hover:bg-white/10 game-btn"
               >
                 ROOMS
               </button>
             </nav>
-            <div className="hidden sm:flex items-center justify-end w-36 shrink-0">
+            <div className="flex items-center justify-end gap-2 w-[150px] shrink-0">
               <span className="px-2.5 py-1 bg-black/60 border border-white/15 text-[11px] font-semibold text-white">
                 4 Fighters
               </span>
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => fireClick('fullscreen_c', onToggleFullscreen)}
+                  className="p-1.5 bg-black/60 hover:bg-black/80 border border-white/15 text-white game-btn"
+                  title="Toggle Fullscreen"
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                </button>
+              )}
             </div>
           </header>
 
-          {/* Center Showroom Stage: Left 4-Character Roster, Center Pedestal Hero, Right Specs */}
-          <main className="relative flex-1 flex flex-col lg:flex-row items-center lg:items-stretch justify-between px-4 sm:px-6 pb-4 pt-2 min-h-0">
-            {/* Left Roster List — ONLY the 4 User-Provided Characters (Jasper, Nahiyan, Choan, Tanvir) */}
-            <aside className="relative z-20 w-full lg:w-64 flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto wild-scroll py-1 lg:justify-center shrink-0">
-              {AURA_ROSTER.map((fighter) => {
-                const selected = fighter.id === rosterId;
-                return (
-                  <button
-                    key={fighter.id}
-                    type="button"
-                    onClick={() => fireClick(`sel_${fighter.id}`, () => onSelectRoster(fighter.id))}
-                    className={`min-w-[165px] lg:min-w-0 text-left p-2.5 border backdrop-blur-md transition-all flex items-center gap-3 game-btn shrink-0 ${
-                      selected
-                        ? 'bg-red-700/45 border-white shadow-[0_0_24px_rgba(220,38,38,0.55)]'
-                        : 'bg-black/65 border-white/18 hover:border-white/45'
-                    }`}
-                  >
-                    <div className="w-12 h-14 bg-zinc-900/80 border border-white/20 flex items-start justify-center overflow-hidden shrink-0">
-                      <img
-                        src={fighter.imagePath}
-                        alt={fighter.name}
-                        draggable={false}
-                        referrerPolicy="no-referrer"
-                        onContextMenu={(e) => e.preventDefault()}
-                        className="w-full h-full object-cover object-top scale-125 game-img-locked"
-                      />
+          {/* Fixed Left 4-Character Roster Stack */}
+          <aside className="absolute left-[28px] top-[100px] bottom-[28px] w-[260px] z-20 flex flex-col justify-center gap-[10px]">
+            {AURA_ROSTER.map((fighter) => {
+              const selected = fighter.id === rosterId;
+              return (
+                <button
+                  key={fighter.id}
+                  type="button"
+                  onClick={() => fireClick(`sel_${fighter.id}`, () => onSelectRoster(fighter.id))}
+                  className={`text-left p-2.5 border backdrop-blur-md transition-all flex items-center gap-3 game-btn ${
+                    selected
+                      ? 'bg-red-700/45 border-white shadow-[0_0_24px_rgba(220,38,38,0.55)]'
+                      : 'bg-black/68 border-white/18 hover:border-white/45'
+                  }`}
+                >
+                  <div className="w-12 h-14 bg-zinc-900/80 border border-white/20 flex items-start justify-center overflow-hidden shrink-0">
+                    <img
+                      src={fighter.imagePath}
+                      alt={fighter.name}
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-full h-full object-cover object-top scale-125 game-img-locked"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className="text-lg font-bold leading-none text-white truncate"
+                        style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+                      >
+                        {fighter.name.toUpperCase()}
+                      </span>
+                      {selected && <Check className="w-3.5 h-3.5 text-lime-400 shrink-0" />}
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <span
-                          className="text-lg font-bold leading-none text-white truncate"
-                          style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-                        >
-                          {fighter.name.toUpperCase()}
-                        </span>
-                        {selected && <Check className="w-3.5 h-3.5 text-lime-400 shrink-0" />}
-                      </div>
-                      <div className="text-[11px] text-zinc-300 truncate mt-0.5">{fighter.role}</div>
-                      <div className="text-[10px] font-bold text-lime-400 truncate mt-0.5">
-                        {fighter.defaultWeaponLabel}
-                      </div>
+                    <div className="text-[11px] text-zinc-300 truncate mt-0.5">{fighter.role}</div>
+                    <div className="text-[10px] font-bold text-lime-400 truncate mt-0.5">
+                      {fighter.defaultWeaponLabel}
                     </div>
-                  </button>
-                );
-              })}
-            </aside>
+                  </div>
+                </button>
+              );
+            })}
+          </aside>
 
-            {/* Center Showroom Pedestal Stage — Character stands directly ON the red & white pedestal */}
-            <div className="relative flex-1 flex items-end justify-center min-h-[260px] h-full pointer-events-none">
-              <div className="w-full max-w-[360px] sm:max-w-[420px] h-[82%] max-h-[500px] mb-[11%] sm:mb-[13%] flex items-end justify-center">
-                <AuraCharacterSprite
-                  rosterId={rosterId}
-                  showBaseRing={false}
-                  className="w-full h-full"
+          {/* Fixed Center Showroom Pedestal Stage */}
+          <div className="absolute left-1/2 -translate-x-1/2 bottom-[148px] w-[350px] h-[455px] z-10 pointer-events-none flex items-end justify-center">
+            <AuraCharacterSprite
+              rosterId={rosterId}
+              showBaseRing={false}
+              className="w-full h-full"
+            />
+          </div>
+
+          {/* Fixed Right Active Character Details & Equip CTA */}
+          <aside className="absolute right-[28px] top-[100px] bottom-[28px] w-[290px] z-20 flex flex-col justify-center">
+            <div className="bg-black/74 backdrop-blur-md border border-white/20 p-4 space-y-3.5 shadow-2xl">
+              <div className="border-b border-white/15 pb-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-widest text-red-400">
+                  {activeRoster.role} · {activeRoster.defaultWeaponLabel}
+                </div>
+                <h2
+                  className="text-3xl font-bold leading-none text-white mt-0.5"
+                  style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+                >
+                  {activeRoster.name.toUpperCase()}
+                </h2>
+                <p className="text-[11px] text-zinc-300 mt-1 leading-snug">
+                  {activeRoster.outfitSummary}
+                </p>
+              </div>
+
+              <div className="flex items-start gap-2.5 bg-white/8 border border-white/12 p-2.5">
+                <Zap
+                  className="w-4 h-4 shrink-0 mt-0.5"
+                  style={{ color: activeRoster.skill.accentHex }}
                 />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">{activeRoster.skill.name}</div>
+                  <div className="text-[11px] text-zinc-300 leading-snug mt-0.5">
+                    {activeRoster.skill.description}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <StatBar label="Attack" value={activeRoster.stats.attack} accent="#ef4444" />
+                <StatBar label="Mobility" value={activeRoster.stats.mobility} accent="#84cc16" />
+                <StatBar label="Control" value={activeRoster.stats.control} accent="#facc15" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={openWeaponsLobby}
+                  className="py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs game-btn"
+                >
+                  Pick Gun
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fireClick('equip_char', () => setActiveView('main'))}
+                  className="py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-lg game-btn"
+                >
+                  Equip & Lobby
+                </button>
               </div>
             </div>
-
-            {/* Right Active Character Details & Equip CTA */}
-            <aside className="relative z-20 w-full lg:w-72 flex flex-col justify-center shrink-0">
-              <div className="bg-black/72 backdrop-blur-md border border-white/20 p-4 space-y-3.5 shadow-2xl">
-                <div className="flex items-start justify-between gap-2 border-b border-white/15 pb-2.5">
-                  <div>
-                    <div className="text-[10px] font-bold uppercase tracking-widest text-red-400">
-                      {activeRoster.role} · {activeRoster.defaultWeaponLabel}
-                    </div>
-                    <h2
-                      className="text-3xl font-bold leading-none text-white mt-0.5"
-                      style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-                    >
-                      {activeRoster.name.toUpperCase()}
-                    </h2>
-                    <p className="text-[11px] text-zinc-300 mt-1 leading-snug">
-                      {activeRoster.outfitSummary}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5 bg-white/8 border border-white/12 p-2.5">
-                  <Zap
-                    className="w-4 h-4 shrink-0 mt-0.5"
-                    style={{ color: activeRoster.skill.accentHex }}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white">{activeRoster.skill.name}</div>
-                    <div className="text-[11px] text-zinc-300 leading-snug mt-0.5">
-                      {activeRoster.skill.description}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <StatBar label="Attack" value={activeRoster.stats.attack} accent="#ef4444" />
-                  <StatBar label="Mobility" value={activeRoster.stats.mobility} accent="#84cc16" />
-                  <StatBar label="Control" value={activeRoster.stats.control} accent="#facc15" />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={openWeaponsLobby}
-                    className="py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs game-btn"
-                  >
-                    Pick Gun
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fireClick('equip_char', () => setActiveView('main'))}
-                    className="py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-lg game-btn"
-                  >
-                    Equip & Lobby
-                  </button>
-                </div>
-              </div>
-            </aside>
-          </main>
+          </aside>
         </div>
       )}
 
-      {/* ==================== GUN LOBBY / ALL 12 UPLOADED WEAPONS ==================== */}
+      {/* ==================== GUN LOBBY / ALL 12 UPLOADED WEAPONS (FIXED 1280x720) ==================== */}
       {activeView === 'weapons' && (
-        <div className="relative z-30 flex flex-col w-full h-full justify-between">
+        <div className="relative z-30 w-full h-full">
           {/* Showroom Header + Category Filter */}
-          <header className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 pt-3 pb-1.5">
-            <div className="hidden md:block w-36 shrink-0" />
-            <nav className="flex items-center gap-1 sm:gap-1.5 bg-black/68 backdrop-blur-md border border-white/15 px-2 py-1 shadow-xl">
+          <header className="absolute top-[14px] left-[28px] right-[28px] z-30 flex items-center justify-between">
+            <div className="w-[140px] shrink-0" />
+            <nav className="flex items-center gap-1.5 bg-black/68 backdrop-blur-md border border-white/15 px-2 py-1 shadow-xl">
               <button
                 type="button"
                 onClick={() => fireClick('nav_lobby_w', () => setActiveView('main'))}
@@ -668,91 +689,94 @@ export function LobbyOverlay({
               </button>
             </nav>
 
-            {/* Quick Category Pills */}
-            <div className="flex items-center gap-1 bg-black/65 backdrop-blur-md border border-white/15 p-1">
-              {(
-                [
-                  ['all', `ALL (${LOBBY_SHOWCASE_WEAPONS.length})`],
-                  ['rifle', 'RIFLES'],
-                  ['smg', 'SMG'],
-                  ['heavy', 'HEAVY'],
-                  ['pistol', 'PISTOL'],
-                ] as const
-              ).map(([key, label]) => (
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 bg-black/68 backdrop-blur-md border border-white/15 p-1">
+                {(
+                  [
+                    ['all', `ALL (${LOBBY_SHOWCASE_WEAPONS.length})`],
+                    ['rifle', 'RIFLES'],
+                    ['smg', 'SMG'],
+                    ['heavy', 'HEAVY'],
+                    ['pistol', 'PISTOL'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => fireClick(`gfilt_${key}`, () => setGunFilter(key))}
+                    className={`px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap game-btn ${
+                      gunFilter === key
+                        ? 'bg-red-600 text-white'
+                        : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {onToggleFullscreen && (
                 <button
-                  key={key}
                   type="button"
-                  onClick={() => fireClick(`gfilt_${key}`, () => setGunFilter(key))}
-                  className={`px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap game-btn ${
-                    gunFilter === key
-                      ? 'bg-red-600 text-white'
-                      : 'text-zinc-300 hover:text-white hover:bg-white/10'
-                  }`}
+                  onClick={() => fireClick('fullscreen_w', onToggleFullscreen)}
+                  className="p-1.5 bg-black/68 hover:bg-black/85 border border-white/15 text-white game-btn"
+                  title="Toggle Fullscreen"
                 >
-                  {label}
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                 </button>
-              ))}
+              )}
             </div>
           </header>
 
-          {/* Center Showroom Pedestal Stage + Active Weapon Specs */}
-          <main className="relative flex-1 flex flex-col lg:flex-row items-center justify-between gap-3 px-4 sm:px-6 min-h-0">
-            {/* Left Info Card (Clean, translucent dark glass over left aisle) */}
-            <div className="w-full lg:w-68 bg-black/68 backdrop-blur-md border border-white/18 p-3.5 space-y-2.5 shadow-2xl shrink-0">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-red-400">
-                  {CATEGORY_LABELS[activeWeapon.category]}
-                </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-200 bg-white/10 px-2 py-0.5">
-                  <Shield className="w-3 h-3 text-red-400" />
-                  {activeWeapon.ammoType}
-                </span>
-              </div>
-              <h2
-                className="text-3xl sm:text-4xl font-bold text-white leading-none"
-                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-              >
-                {activeWeapon.name.toUpperCase()}
-              </h2>
-              <p className="text-[11px] text-zinc-300 leading-snug">{activeWeapon.description}</p>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1">
-                <StatBar label="Damage" value={activeWeapon.damage} max={60} accent="#ef4444" />
-                <StatBar label="Range (m)" value={activeWeapon.range} max={260} accent="#84cc16" />
-                <StatBar
-                  label="Fire Rate"
-                  value={Math.round(activeWeapon.fireRateRps * 10) / 10}
-                  max={20}
-                  accent="#facc15"
-                />
-                <StatBar label="Mag Size" value={activeWeapon.magSize || 1} max={120} accent="#ffffff" />
-              </div>
-              <button
-                type="button"
-                onClick={() => fireClick('equip_weapon_done', () => setActiveView('main'))}
-                className="w-full py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs tracking-wider shadow-lg game-btn"
-              >
-                EQUIP {activeWeapon.name.toUpperCase()}
-              </button>
+          {/* Fixed Left Active Gun Specs Card */}
+          <div className="absolute left-[28px] top-[92px] w-[280px] z-20 bg-black/72 backdrop-blur-md border border-white/18 p-4 space-y-2.5 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-red-400">
+                {CATEGORY_LABELS[activeWeapon.category]}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-200 bg-white/10 px-2 py-0.5">
+                <Shield className="w-3 h-3 text-red-400" />
+                {activeWeapon.ammoType}
+              </span>
             </div>
-
-            {/* Center Red/White Pedestal Floating Gun Showcase */}
-            <div className="flex-1 flex flex-col items-center justify-center min-h-[150px] h-full py-2 pointer-events-none">
-              <div className="w-full max-w-[540px] flex items-center justify-center">
-                <WeaponCutoutImage
-                  weapon={activeWeapon}
-                  className="w-full max-h-[210px] sm:max-h-[250px] drop-shadow-[0_26px_38px_rgba(0,0,0,0.85)] aura-idle-breathe"
-                />
-              </div>
+            <h2
+              className="text-3xl font-bold text-white leading-none"
+              style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+            >
+              {activeWeapon.name.toUpperCase()}
+            </h2>
+            <p className="text-[11px] text-zinc-300 leading-snug">{activeWeapon.description}</p>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1">
+              <StatBar label="Damage" value={activeWeapon.damage} max={60} accent="#ef4444" />
+              <StatBar label="Range (m)" value={activeWeapon.range} max={260} accent="#84cc16" />
+              <StatBar
+                label="Fire Rate"
+                value={Math.round(activeWeapon.fireRateRps * 10) / 10}
+                max={20}
+                accent="#facc15"
+              />
+              <StatBar label="Mag Size" value={activeWeapon.magSize || 1} max={120} accent="#ffffff" />
             </div>
+            <button
+              type="button"
+              onClick={() => fireClick('equip_weapon_done', () => setActiveView('main'))}
+              className="w-full py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs tracking-wider shadow-lg game-btn"
+            >
+              EQUIP {activeWeapon.name.toUpperCase()}
+            </button>
+          </div>
 
-            {/* Right Spacer on large screens so the right gun wall cabinets remain balanced */}
-            <div className="hidden xl:block w-32 shrink-0 pointer-events-none" />
-          </main>
+          {/* Fixed Center Red/White Pedestal Floating Gun Showcase */}
+          <div className="absolute left-1/2 -translate-x-1/2 top-[110px] w-[540px] h-[260px] z-10 pointer-events-none flex items-center justify-center">
+            <WeaponCutoutImage
+              weapon={activeWeapon}
+              className="w-full max-h-[245px] drop-shadow-[0_26px_38px_rgba(0,0,0,0.85)] aura-idle-breathe"
+            />
+          </div>
 
-          {/* Bottom Arsenal Grid — ALL 12 Uploaded Guns Displayed with Real Cutout Images */}
-          <section className="relative z-20 px-3 sm:px-6 pb-3 pt-1">
-            <div className="bg-black/75 backdrop-blur-md border border-white/18 p-2 sm:p-2.5 shadow-2xl">
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-1.5 sm:gap-2 max-h-[185px] overflow-y-auto wild-scroll">
+          {/* Fixed Bottom Arsenal Grid (6 columns x 2 rows = ALL 12 Guns clearly visible!) */}
+          <section className="absolute left-[28px] right-[28px] bottom-[18px] z-20">
+            <div className="bg-black/76 backdrop-blur-md border border-white/18 p-2.5 shadow-2xl">
+              <div className="grid grid-cols-6 gap-2">
                 {filteredGuns.map((w) => {
                   const selected = activeWeapon.id === w.id;
                   return (
@@ -760,20 +784,20 @@ export function LobbyOverlay({
                       key={w.id}
                       type="button"
                       onClick={() => fireClick(`wp_${w.id}`, () => onPreviewWeaponChange(w.id))}
-                      className={`group relative text-left px-2 py-1.5 border transition-all flex flex-col justify-between gap-1 game-btn ${
+                      className={`group relative text-left px-2 py-1.5 border transition-all flex flex-col justify-between gap-1 h-[76px] game-btn ${
                         selected
                           ? 'bg-red-700/45 border-white shadow-[0_0_16px_rgba(220,38,38,0.55)]'
                           : 'bg-zinc-900/75 border-white/12 hover:border-white/45 hover:bg-zinc-800/80'
                       }`}
                     >
-                      <div className="h-9 sm:h-11 w-full flex items-center justify-center overflow-hidden">
+                      <div className="h-[42px] w-full flex items-center justify-center overflow-hidden">
                         <WeaponCutoutImage
                           weapon={w}
                           className="max-h-full max-w-full drop-shadow-[0_4px_8px_rgba(0,0,0,0.7)]"
                         />
                       </div>
                       <div className="flex items-center justify-between gap-1 border-t border-white/10 pt-1">
-                        <span className="text-[10px] sm:text-[11px] font-bold text-white truncate">
+                        <span className="text-[11px] font-bold text-white truncate">
                           {w.name}
                         </span>
                         <span className="text-[9px] font-mono text-lime-400 shrink-0 tabular-nums">
@@ -791,8 +815,8 @@ export function LobbyOverlay({
 
       {/* ==================== PROFILE & SERVER ROOMS MODAL ==================== */}
       {activeView === 'rooms' && (
-        <div className="relative z-30 flex flex-col w-full h-full items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto wild-scroll bg-zinc-950/92 backdrop-blur-lg border border-white/20 p-5 space-y-5 shadow-2xl">
+        <div className="absolute inset-0 z-30 flex items-center justify-center p-6">
+          <div className="w-[680px] max-h-[640px] overflow-y-auto wild-scroll bg-zinc-950/94 backdrop-blur-lg border border-white/20 p-5 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/12 pb-3">
               <h2
                 className="text-2xl font-bold text-white"
@@ -811,7 +835,7 @@ export function LobbyOverlay({
             </div>
 
             {/* Player Profile */}
-            <div className="grid sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-zinc-200 inline-flex items-center gap-1.5">
@@ -906,7 +930,7 @@ export function LobbyOverlay({
             {/* Create Room */}
             <div className="border-t border-white/12 pt-4 space-y-3">
               <div className="text-xs font-semibold uppercase tracking-wider text-lime-400">Create Squad Room</div>
-              <div className="grid sm:grid-cols-3 gap-3 items-end">
+              <div className="grid grid-cols-3 gap-3 items-end">
                 <input
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}

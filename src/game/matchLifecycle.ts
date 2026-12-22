@@ -36,14 +36,14 @@ export interface LifecycleHandlers {
   onDisposeWorld: () => void;
 }
 
-export const SLOW_CONNECTION_MS = 10_000;
-export const DEFAULT_LOAD_TIMEOUT_MS = 45_000;
+export const SLOW_CONNECTION_MS = 60_000;
+export const DEFAULT_LOAD_TIMEOUT_MS = 60_000;
 
 export const STAGE_MESSAGES: Record<LoadingStage, string> = {
-  connecting_server: 'Connecting to game server...',
-  loading_assets: 'Loading map assets...',
+  connecting_server: 'Connecting to match server...',
+  loading_assets: 'Preparing battlefield...',
   syncing_state: 'Syncing roster & weapons...',
-  initializing_world: 'Preparing battlefield...',
+  initializing_world: 'Deploying into island...',
   ready: 'Match ready!',
 };
 
@@ -124,22 +124,15 @@ export class MatchLifecycleController {
     this.mode = mode;
     this.stage = 'connecting_server';
     this.statusText = STAGE_MESSAGES.connecting_server;
-    this.progress = 4;
+    this.progress = 8;
     this.slowConnection = false;
     this.error = null;
     this.startedAt = Date.now();
     this.emit();
 
-    this.slowTimerId = window.setTimeout(() => {
-      if (this.phase === 'ServerConnectAndAssetLoadState' && !this.error) {
-        this.slowConnection = true;
-        this.emit();
-      }
-    }, SLOW_CONNECTION_MS);
-
     this.timeoutTimerId = window.setTimeout(() => {
       if (this.phase === 'ServerConnectAndAssetLoadState' && !this.error) {
-        this.failLoad('Connection timed out while loading match assets. Check your network and retry.');
+        this.failLoad('Could not connect to the match room. Tap Retry to launch again.');
       }
     }, timeoutMs);
 
@@ -168,7 +161,7 @@ export class MatchLifecycleController {
 
   /**
    * Transition from ServerConnectAndAssetLoadState -> MatchLoadingComplete -> GameplayHUDState.
-   * Only called once BOTH server match readiness AND asset preload hit 100%.
+   * Only called once BOTH server match readiness AND essential preload hit 100%.
    */
   public completeMatchLoad(onRevealHud?: () => void): void {
     if (this.phase !== 'ServerConnectAndAssetLoadState') return;
@@ -187,7 +180,7 @@ export class MatchLifecycleController {
       this.phase = 'GameplayHUDState';
       this.emit();
       onRevealHud?.();
-    }, 180);
+    }, 80);
   }
 
   public enterMatchEnded(): void {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Trophy, RotateCcw, LogOut } from 'lucide-react';
+import { Trophy, RotateCcw, LogOut, Maximize2, Smartphone } from 'lucide-react';
 import { BrArmoryModal } from './components/BrArmoryModal';
 import { BrHud } from './components/BrHud';
 import { BrMapModal } from './components/BrMapModal';
@@ -131,13 +131,20 @@ const INITIAL_LOADING: LoadingSnapshot = {
   elapsedMs: 0,
 };
 
+function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(pointer: coarse)').matches ||
+    (navigator.maxTouchPoints ?? 0) > 0
+  );
+}
+
 /**
  * Aura Boyes root app wired to the explicit MatchLifecycleController state machine:
  *   LobbyState -> ServerConnectAndAssetLoadState -> MatchLoadingComplete -> GameplayHUDState -> MatchEndedState -> LobbyState
  *
- * CRITICAL GUARANTEE:
- * - In LobbyState, NO BattleRoyaleWorld, NO WebGLRenderer, NO map assets, and NO render loop exist.
- * - On Cancel / Exit / Unmount, all 3D resources and cached textures are completely disposed.
+ * Strictly locked to 16:9 horizontal framing (fixed 1280x720 virtual stage in Lobby/Loading
+ * + centered 16:9 horizontal viewport in gameplay) so buttons/characters never shift or stretch to 9:16.
  */
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -152,6 +159,14 @@ export function App() {
   const rosterIdRef = useRef<AuraRosterId>(DEFAULT_ROSTER_ID);
   const previewWeaponRef = useRef<string>(AURA_ROSTER_BY_ID[DEFAULT_ROSTER_ID].defaultWeaponId ?? 'p90');
   const gfxRef = useRef<GraphicsQuality>('high');
+
+  const [viewport, setViewport] = useState(() => ({
+    vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    vh: typeof window !== 'undefined' ? window.innerHeight : 720,
+    isFullscreen: typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false,
+  }));
+  const [isTouchDevice, setIsTouchDevice] = useState(() => detectTouchDevice());
+  const [portraitBypassed, setPortraitBypassed] = useState(false);
 
   const [lifecycle, setLifecycle] = useState<LoadingSnapshot>(INITIAL_LOADING);
   const [connected, setConnected] = useState(false);
@@ -207,6 +222,71 @@ export function App() {
   useEffect(() => {
     gfxRef.current = graphicsQuality;
   }, [graphicsQuality]);
+
+  // Dynamic viewport & fullscreen tracking (fixes mobile browser bar clipping + orientation rotation)
+  useEffect(() => {
+    const syncViewport = () => {
+      const vw = window.visualViewport?.width ?? window.innerWidth;
+      const vh = window.visualViewport?.height ?? window.innerHeight;
+      setViewport({
+        vw: Math.max(320, vw),
+        vh: Math.max(200, vh),
+        isFullscreen: Boolean(document.fullscreenElement),
+      });
+      setIsTouchDevice(detectTouchDevice());
+      if (vw >= vh) {
+        setPortraitBypassed(false);
+      }
+      requestAnimationFrame(() => {
+        worldRef.current?.forceResize();
+      });
+    };
+
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    document.addEventListener('fullscreenchange', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      document.removeEventListener('fullscreenchange', syncViewport);
+      window.visualViewport?.removeEventListener('resize', syncViewport);
+    };
+  }, []);
+
+  const enterFullscreenAndLandscape = useCallback(async () => {
+    try {
+      const root = document.documentElement;
+      if (!document.fullscreenElement && typeof root.requestFullscreen === 'function') {
+        await root.requestFullscreen();
+      }
+    } catch {
+      // ignore if iframe / browser restricts fullscreen
+    }
+    try {
+      const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+      if (orient && typeof orient.lock === 'function') {
+        await orient.lock('landscape');
+      }
+    } catch {
+      // ignore on iOS Safari / desktop where orientation lock isn't supported
+    }
+    setPortraitBypassed(true);
+    requestAnimationFrame(() => worldRef.current?.forceResize());
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        await document.exitFullscreen();
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    await enterFullscreenAndLandscape();
+  }, [enterFullscreenAndLandscape]);
 
   /** Strict teardown ensuring zero map/WebGL leaks back into Lobby. */
   const disposeMatchWorld = useCallback(() => {
@@ -312,7 +392,6 @@ export function App() {
             matchReadyResolverRef.current = null;
             resolve(payload);
           } else if (lifecycleCtrl.getPhase() === 'LobbyState') {
-            // Non-host player receiving match_started from room host: run the dedicated loader flow!
             void runMatchLoadFlow(msg.room.mode, Promise.resolve(payload));
           }
           break;
@@ -383,9 +462,9 @@ export function App() {
    * Core Match Loading Pipeline:
    * 1. Enter ServerConnectAndAssetLoadState (renders MatchLoadingScreen immediately).
    * 2. Instantiate BattleRoyaleWorld ONLY now (zero map in Lobby!).
-   * 3. Load map assets asynchronously with real 0–100% progress & abort support.
+   * 3. Load lightweight essential assets (~1-2s) asynchronously with 0-100% progress.
    * 4. Wait for server match_started payload.
-   * 5. Sync roster & weapons, init 3D world, transition MatchLoadingComplete -> GameplayHUDState.
+   * 5. Init 3D world & stream high-detail buildings/forests/weapons smoothly in background.
    */
   const runMatchLoadFlow = useCallback(async (mode: MapMode, matchPayloadPromise: Promise<PendingMatchPayload>) => {
     const lifecycleCtrl = lifecycleRef.current;
@@ -397,8 +476,7 @@ export function App() {
     const signal = abortCtrl.signal;
 
     try {
-      lifecycleCtrl.updateProgress('connecting_server', 8, 'Connecting to game server...');
-      // Allow React to paint MatchLoadingScreen cleanly before instantiating Three.js
+      lifecycleCtrl.updateProgress('connecting_server', 10, 'Connecting to game server...');
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
       if (signal.aborted) return;
 
@@ -440,27 +518,28 @@ export function App() {
       world.setRosterCharacter(rosterIdRef.current, previewWeaponRef.current);
       if (youIdRef.current) world.setIdentity(youIdRef.current);
 
-      // Stream & preload map assets with real progress mapped to 12%..84%
-      lifecycleCtrl.updateProgress('loading_assets', 12, 'Loading map assets...');
+      // Load essential lightweight Wave 1 assets quickly (18%..82%)
+      lifecycleCtrl.updateProgress('loading_assets', 18, 'Preparing island terrain...');
       await world.preloadAssets((label, pct) => {
-        const mapped = 12 + Math.round((pct / 100) * 72);
-        lifecycleCtrl.updateProgress('loading_assets', mapped, `Loading map assets... (${label})`);
+        const mapped = 18 + Math.round((pct / 100) * 64);
+        lifecycleCtrl.updateProgress('loading_assets', mapped, `${label}...`);
       }, signal);
 
       if (signal.aborted) return;
 
-      // Sync with server match state (86%..94%)
-      lifecycleCtrl.updateProgress('syncing_state', 88, 'Syncing roster & weapons...');
+      // Sync with server match state (85%..95%)
+      lifecycleCtrl.updateProgress('syncing_state', 86, 'Joining battlefield...');
       const payload = await matchPayloadPromise;
       if (signal.aborted) return;
 
-      lifecycleCtrl.updateProgress('initializing_world', 95, 'Preparing battlefield...');
+      lifecycleCtrl.updateProgress('initializing_world', 95, 'Spawning squad...');
       world.setIdentity(youIdRef.current || payload.room.players.find((p) => p.name === savedUsername)?.id || '');
       world.setRosterCharacter(rosterIdRef.current, previewWeaponRef.current);
       world.initMatch(payload.room.mode, payload.entities, payload.loot, payload.vehicles, payload.room.zone);
 
-      // Only AFTER both server & assets hit 100%, reveal live gameplay HUD
+      // Only AFTER both server & essential assets hit 100%, reveal live gameplay HUD
       lifecycleCtrl.completeMatchLoad(() => {
+        world.forceResize();
         world.requestPointerLock();
       });
     } catch (err) {
@@ -528,6 +607,10 @@ export function App() {
     const lifecycleCtrl = lifecycleRef.current;
     if (!net || !lifecycleCtrl) return;
 
+    if (isTouchDevice && !document.fullscreenElement) {
+      void enterFullscreenAndLandscape();
+    }
+
     setErrorMsg(null);
     lastLaunchParamsRef.current = { kind: 'quick', playerName, mode };
     quickSoloPendingRef.current = true;
@@ -539,7 +622,7 @@ export function App() {
           matchReadyResolverRef.current = null;
           reject(new Error('Game server did not respond in time. Please retry.'));
         }
-      }, 20_000);
+      }, 25_000);
     });
 
     net.send({
@@ -554,12 +637,16 @@ export function App() {
     });
 
     void runMatchLoadFlow(mode, payloadPromise);
-  }, [playerId, runMatchLoadFlow]);
+  }, [enterFullscreenAndLandscape, isTouchDevice, playerId, runMatchLoadFlow]);
 
   const handleHostStartMatch = useCallback((mode: MapMode) => {
     const net = netRef.current;
     const lifecycleCtrl = lifecycleRef.current;
     if (!net || !lifecycleCtrl) return;
+
+    if (isTouchDevice && !document.fullscreenElement) {
+      void enterFullscreenAndLandscape();
+    }
 
     lastLaunchParamsRef.current = { kind: 'host', mode };
     const payloadPromise = new Promise<PendingMatchPayload>((resolve, reject) => {
@@ -569,12 +656,12 @@ export function App() {
           matchReadyResolverRef.current = null;
           reject(new Error('Game server did not respond in time. Please retry.'));
         }
-      }, 20_000);
+      }, 25_000);
     });
 
     net.send({ type: 'start_match' });
     void runMatchLoadFlow(mode, payloadPromise);
-  }, [runMatchLoadFlow]);
+  }, [enterFullscreenAndLandscape, isTouchDevice, runMatchLoadFlow]);
 
   const handleCancelLoad = useCallback(() => {
     netRef.current?.send({ type: 'leave_room' });
@@ -630,165 +717,242 @@ export function App() {
   const showGameplayHud = lifecycle.phase === 'GameplayHUDState';
   const showEnded = lifecycle.phase === 'MatchEndedState' && Boolean(ended);
 
-  // Keep void helper referenced cleanly so lint never flags unused wait helper
+  // Strict 16:9 Horizontal Viewport Calculation (no 9:16 distortion, fixed element proportions everywhere)
+  const stageScale = Math.max(0.15, Math.min(viewport.vw / 1280, viewport.vh / 720));
+  const gameW = Math.round(1280 * stageScale);
+  const gameH = Math.round(720 * stageScale);
+  const showRotatePrompt = isTouchDevice && viewport.vw < viewport.vh && !portraitBypassed;
+
   void waitForMatchStarted;
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-zinc-100">
-      {/* Match-only WebGL mount container: stays completely empty in LobbyState */}
+    <div className="relative w-[100dvw] h-[100dvh] overflow-hidden bg-zinc-950 flex items-center justify-center select-none">
+      {/* Strict 16:9 Horizontal Game Viewport Window */}
       <div
-        ref={mountRef}
-        className={`w-full h-full ${showLobby ? 'hidden pointer-events-none' : 'block bg-zinc-950'}`}
-      />
+        className="relative overflow-hidden bg-zinc-950 shadow-[0_0_60px_rgba(0,0,0,0.85)]"
+        style={{ width: `${gameW}px`, height: `${gameH}px` }}
+      >
+        {/* Match-only WebGL mount container: stays completely empty in LobbyState */}
+        <div
+          ref={mountRef}
+          className={`w-full h-full ${showLobby ? 'hidden pointer-events-none' : 'block bg-zinc-950'}`}
+        />
 
-      {/* Graceful WebGL context recovery notice (only during active match) */}
-      {!showLobby && webglError && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/94 flex items-center justify-center p-6 text-stone-100">
-          <div className="max-w-md w-full bg-white text-zinc-900 border border-red-600/40 p-6 space-y-4 text-center shadow-2xl">
-            <h2 className="text-2xl font-bold text-red-600" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
-              3D Graphics Paused
-            </h2>
-            <p className="text-sm text-zinc-600 leading-relaxed">{webglError}</p>
-            <div className="flex gap-2 justify-center">
-              <button
-                type="button"
-                onClick={handleLeaveRoom}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-xs"
-              >
-                <LogOut className="w-4 h-4" /> Back to Lobby
-              </button>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-semibold text-xs"
-              >
-                <RotateCcw className="w-4 h-4" /> Reload
-              </button>
-            </div>
+        {/* 1. LobbyState — Fixed 1280x720 scaled 16:9 stage (zero moving buttons or changing character sizes) */}
+        {showLobby && (
+          <div
+            className="absolute left-1/2 top-1/2 overflow-hidden"
+            style={{
+              width: '1280px',
+              height: '720px',
+              transform: `translate(-50%, -50%) scale(${stageScale})`,
+              transformOrigin: 'center center',
+            }}
+          >
+            <LobbyOverlay
+              connected={connected}
+              rooms={rooms}
+              currentRoom={currentRoom}
+              youId={youId}
+              playerId={playerId}
+              savedUsername={savedUsername}
+              usernameLocked={usernameLocked}
+              searchResults={searchResults}
+              errorMsg={errorMsg}
+              rosterId={rosterId}
+              previewWeaponId={previewWeaponId}
+              graphicsQuality={graphicsQuality}
+              isFullscreen={viewport.isFullscreen}
+              onToggleFullscreen={handleToggleFullscreen}
+              onSelectRoster={handleSelectRoster}
+              onPreviewWeaponChange={setPreviewWeaponId}
+              onRegisterProfile={handleRegisterProfile}
+              onSearchPlayers={handleSearchPlayers}
+              onGraphicsChange={handleGraphicsChange}
+              onRefreshRooms={() => netRef.current?.send({ type: 'list_rooms' })}
+              onCreateRoom={handleCreateRoom}
+              onJoinRoom={handleJoinRoom}
+              onLeaveRoom={handleLeaveRoom}
+              onStartMatch={handleHostStartMatch}
+              onQuickStart={handleQuickStart}
+            />
           </div>
-        </div>
-      )}
+        )}
 
-      {/* 1. LobbyState — Zero 3D map, red-and-white Aura Boyes UI + animated roster character */}
-      {showLobby && (
-        <LobbyOverlay
-          connected={connected}
-          rooms={rooms}
-          currentRoom={currentRoom}
-          youId={youId}
-          playerId={playerId}
-          savedUsername={savedUsername}
-          usernameLocked={usernameLocked}
-          searchResults={searchResults}
-          errorMsg={errorMsg}
-          rosterId={rosterId}
-          previewWeaponId={previewWeaponId}
-          graphicsQuality={graphicsQuality}
-          onSelectRoster={handleSelectRoster}
-          onPreviewWeaponChange={setPreviewWeaponId}
-          onRegisterProfile={handleRegisterProfile}
-          onSearchPlayers={handleSearchPlayers}
-          onGraphicsChange={handleGraphicsChange}
-          onRefreshRooms={() => netRef.current?.send({ type: 'list_rooms' })}
-          onCreateRoom={handleCreateRoom}
-          onJoinRoom={handleJoinRoom}
-          onLeaveRoom={handleLeaveRoom}
-          onStartMatch={handleHostStartMatch}
-          onQuickStart={handleQuickStart}
-        />
-      )}
+        {/* 2. ServerConnectAndAssetLoadState -> MatchLoadingComplete (fixed 1280x720 16:9 stage) */}
+        {showLoading && (
+          <div
+            className="absolute left-1/2 top-1/2 overflow-hidden z-40"
+            style={{
+              width: '1280px',
+              height: '720px',
+              transform: `translate(-50%, -50%) scale(${stageScale})`,
+              transformOrigin: 'center center',
+            }}
+          >
+            <MatchLoadingScreen
+              loading={lifecycle}
+              rosterId={rosterId}
+              onCancel={handleCancelLoad}
+              onRetry={handleRetryLoad}
+            />
+          </div>
+        )}
 
-      {/* 2. ServerConnectAndAssetLoadState -> MatchLoadingComplete */}
-      {showLoading && (
-        <MatchLoadingScreen
-          loading={lifecycle}
-          rosterId={rosterId}
-          onCancel={handleCancelLoad}
-          onRetry={handleRetryLoad}
-        />
-      )}
+        {/* 3. GameplayHUDState — Live 3D HUD inside 16:9 horizontal frame */}
+        {showGameplayHud && (
+          <BrHud
+            hud={hud}
+            isTouchDevice={isTouchDevice}
+            isFullscreen={viewport.isFullscreen}
+            onToggleFullscreen={handleToggleFullscreen}
+            onSelectSlot={(idx) => worldRef.current?.selectSlot(idx)}
+            onToggleMute={() => worldRef.current?.toggleMute()}
+            onCycleGraphics={handleGraphicsChange}
+            onOpenMap={() => { worldRef.current?.releasePointerLock(); setModal('map'); }}
+            onOpenArmory={() => { worldRef.current?.releasePointerLock(); setModal('armory'); }}
+            onLeaveMatch={handleLeaveRoom}
+            onTouchMove={(x, y) => worldRef.current?.setTouchMove(x, y)}
+            onTouchLook={(dx, dy) => worldRef.current?.addTouchLook(dx, dy)}
+            onTouchAction={handleTouchAction}
+          />
+        )}
 
-      {/* 3. GameplayHUDState — Live 3D HUD + Joystick + Combat & Skill Buttons */}
-      {showGameplayHud && (
-        <BrHud
-          hud={hud}
-          onSelectSlot={(idx) => worldRef.current?.selectSlot(idx)}
-          onToggleMute={() => worldRef.current?.toggleMute()}
-          onCycleGraphics={handleGraphicsChange}
-          onOpenMap={() => { worldRef.current?.releasePointerLock(); setModal('map'); }}
-          onOpenArmory={() => { worldRef.current?.releasePointerLock(); setModal('armory'); }}
-          onLeaveMatch={handleLeaveRoom}
-          onTouchMove={(x, y) => worldRef.current?.setTouchMove(x, y)}
-          onTouchLook={(dx, dy) => worldRef.current?.addTouchLook(dx, dy)}
-          onTouchAction={handleTouchAction}
-        />
-      )}
+        {/* Interactive Tactical Map */}
+        {showGameplayHud && modal === 'map' && (
+          <BrMapModal hud={hud} onClose={() => setModal('none')} />
+        )}
 
-      {/* Interactive Tactical Map */}
-      {showGameplayHud && modal === 'map' && (
-        <BrMapModal hud={hud} onClose={() => setModal('none')} />
-      )}
+        {/* Armory & Gear Modal */}
+        {showGameplayHud && modal === 'armory' && (
+          <BrArmoryModal
+            hud={hud}
+            onClose={() => setModal('none')}
+            onUseHeal={(id: HealDef['id']) => worldRef.current?.triggerHeal(id)}
+            onEquipWeapon={(weaponId: string) => worldRef.current?.equipAnyWeapon(weaponId)}
+          />
+        )}
 
-      {/* Armory & Gear Modal */}
-      {showGameplayHud && modal === 'armory' && (
-        <BrArmoryModal
-          hud={hud}
-          onClose={() => setModal('none')}
-          onUseHeal={(id: HealDef['id']) => worldRef.current?.triggerHeal(id)}
-          onEquipWeapon={(weaponId: string) => worldRef.current?.equipAnyWeapon(weaponId)}
-        />
-      )}
-
-      {/* 4. MatchEndedState */}
-      {showEnded && ended && (
-        <div className="fixed inset-0 z-40 bg-zinc-950/88 flex items-center justify-center p-4">
-          <div className="max-w-lg w-full bg-white text-zinc-900 border border-red-600/35 p-6 space-y-5 text-center shadow-2xl">
-            <div className="flex justify-center">
-              <Trophy className={`w-12 h-12 ${ended.winnerId === youId ? 'text-red-600' : 'text-zinc-400'}`} />
-            </div>
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-widest text-red-600">
-                {ended.winnerId === youId ? 'Victory!' : 'Match Finished'}
-              </div>
-              <h2 className="text-4xl font-bold mt-1 text-zinc-900" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
-                #{myPlacement?.placement ?? '-'} / {ended.placements.length}
+        {/* Graceful WebGL context recovery notice (only during active match) */}
+        {!showLobby && webglError && (
+          <div className="absolute inset-0 z-50 bg-zinc-950/94 flex items-center justify-center p-6 text-stone-100">
+            <div className="max-w-md w-full bg-white text-zinc-900 border border-red-600/40 p-6 space-y-4 text-center shadow-2xl">
+              <h2 className="text-2xl font-bold text-red-600" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+                3D Graphics Paused
               </h2>
-              <p className="text-sm text-zinc-600 mt-1">
-                Champion: <span className="text-zinc-900 font-semibold">{ended.winnerName}</span>
-              </p>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-xs bg-zinc-50 border border-zinc-200 p-3">
-              <div>
-                <div className="text-zinc-500">KILLS</div>
-                <div className="text-xl font-bold text-red-600">{myPlacement?.kills ?? hud.kills}</div>
-              </div>
-              <div>
-                <div className="text-zinc-500">DAMAGE</div>
-                <div className="text-xl font-bold text-zinc-900">{myPlacement?.damage ?? hud.damageDealt}</div>
-              </div>
-              <div>
-                <div className="text-zinc-500">RANK</div>
-                <div className="text-xl font-bold text-zinc-900">#{myPlacement?.placement ?? '-'}</div>
-              </div>
-            </div>
-
-            <div className="flex gap-2">
-              {currentRoom?.hostId === youId && (
+              <p className="text-sm text-zinc-600 leading-relaxed">{webglError}</p>
+              <div className="flex gap-2 justify-center">
                 <button
                   type="button"
-                  onClick={() => netRef.current?.send({ type: 'restart_room' })}
-                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-sm game-btn"
+                  onClick={handleLeaveRoom}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-xs"
                 >
-                  <RotateCcw className="w-4 h-4" /> Play Again
+                  <LogOut className="w-4 h-4" /> Back to Lobby
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-semibold text-xs"
+                >
+                  <RotateCcw className="w-4 h-4" /> Reload
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 4. MatchEndedState */}
+        {showEnded && ended && (
+          <div className="absolute inset-0 z-40 bg-zinc-950/88 flex items-center justify-center p-4">
+            <div className="max-w-lg w-full bg-white text-zinc-900 border border-red-600/35 p-6 space-y-5 text-center shadow-2xl">
+              <div className="flex justify-center">
+                <Trophy className={`w-12 h-12 ${ended.winnerId === youId ? 'text-red-600' : 'text-zinc-400'}`} />
+              </div>
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-widest text-red-600">
+                  {ended.winnerId === youId ? 'Victory!' : 'Match Finished'}
+                </div>
+                <h2 className="text-4xl font-bold mt-1 text-zinc-900" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+                  #{myPlacement?.placement ?? '-'} / {ended.placements.length}
+                </h2>
+                <p className="text-sm text-zinc-600 mt-1">
+                  Champion: <span className="text-zinc-900 font-semibold">{ended.winnerName}</span>
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-xs bg-zinc-50 border border-zinc-200 p-3">
+                <div>
+                  <div className="text-zinc-500">KILLS</div>
+                  <div className="text-xl font-bold text-red-600">{myPlacement?.kills ?? hud.kills}</div>
+                </div>
+                <div>
+                  <div className="text-zinc-500">DAMAGE</div>
+                  <div className="text-xl font-bold text-zinc-900">{myPlacement?.damage ?? hud.damageDealt}</div>
+                </div>
+                <div>
+                  <div className="text-zinc-500">RANK</div>
+                  <div className="text-xl font-bold text-zinc-900">#{myPlacement?.placement ?? '-'}</div>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                {currentRoom?.hostId === youId && (
+                  <button
+                    type="button"
+                    onClick={() => netRef.current?.send({ type: 'restart_room' })}
+                    className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-sm game-btn"
+                  >
+                    <RotateCcw className="w-4 h-4" /> Play Again
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleLeaveRoom}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-sm game-btn"
+                >
+                  <LogOut className="w-4 h-4" /> Return to Lobby
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Mobile 9:16 Portrait Guard — Aura Boyes plays horizontally in 16:9 */}
+      {showRotatePrompt && (
+        <div className="fixed inset-0 z-50 bg-zinc-950/96 flex items-center justify-center p-6 text-white">
+          <div className="max-w-sm w-full bg-white text-zinc-900 border-2 border-red-600 p-6 space-y-5 text-center shadow-2xl">
+            <div className="w-16 h-16 mx-auto bg-red-600 text-white flex items-center justify-center shadow-lg">
+              <Smartphone className="w-9 h-9 rotate-90" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-red-600">
+                16:9 Horizontal Mode
+              </div>
+              <h2
+                className="text-3xl font-bold text-zinc-900 leading-none"
+                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+              >
+                ROTATE PHONE TO LANDSCAPE
+              </h2>
+              <p className="text-xs text-zinc-600 leading-relaxed pt-1">
+                Aura Boyes is built for wide 16:9 horizontal gameplay. Rotate your device sideways or enter Fullscreen Landscape below.
+              </p>
+            </div>
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={handleLeaveRoom}
-                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-sm game-btn"
+                onClick={() => void enterFullscreenAndLandscape()}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 bg-red-600 hover:bg-red-700 text-white font-bold text-xs tracking-wider uppercase game-btn shadow-lg"
               >
-                <LogOut className="w-4 h-4" /> Return to Lobby
+                <Maximize2 className="w-4 h-4" /> Enter Fullscreen & Landscape
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortraitBypassed(true)}
+                className="w-full py-2 px-4 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-semibold text-xs game-btn"
+              >
+                Play in 16:9 Window
               </button>
             </div>
           </div>

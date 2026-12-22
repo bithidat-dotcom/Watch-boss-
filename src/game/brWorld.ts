@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   cloneSkinnedAsset,
+  createEmptyGameAssets,
   findRightHandBone,
-  loadAllGameAssets,
+  loadEssentialGameAssets,
   loadUralTruckAsset,
   releaseCachedGameAssets,
+  streamRemainingGameAssets,
   type LoadedAssetKey,
   type LoadedGameAssets,
 } from './assets';
@@ -431,6 +433,7 @@ export class BattleRoyaleWorld {
   private contextLost = false;
   private pageHidden = false;
   private currentShadowSize = 0;
+  private streamAbortCtrl: AbortController | null = null;
   private disposed = false;
 
   // Scratch vectors (zero GC in render loop)
@@ -458,8 +461,12 @@ export class BattleRoyaleWorld {
       this.isSoftwareGl = false;
     }
 
-    renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    const isCompact = Math.min(window.innerWidth, window.innerHeight) < 768;
+    renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isCompact ? 1.2 : 1.5));
+    renderer.setSize(
+      Math.max(1, container.clientWidth || window.innerWidth),
+      Math.max(1, container.clientHeight || window.innerHeight),
+    );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
@@ -1460,14 +1467,19 @@ export class BattleRoyaleWorld {
   }
 
   /**
-   * Preloads all 3D world assets under Loading Screen control with real progress & abort support.
+   * Preloads essential lightweight 3D world assets (~3.4 MB) under Loading Screen control
+   * so matches launch in ~1-2 seconds on mobile & desktop, then streams heavier map upgrades smoothly in background.
    */
   public async preloadAssets(
     onProgress?: (label: string, pct: number) => void,
     signal?: AbortSignal,
   ): Promise<void> {
     if (this.disposed || signal?.aborted) return;
-    const loaded = await loadAllGameAssets(
+    const loaded = createEmptyGameAssets();
+    this.assets = loaded;
+
+    await loadEssentialGameAssets(
+      loaded,
       (label, pct) => {
         if (this.disposed || signal?.aborted) return;
         this.assetsLabel = label;
@@ -1478,29 +1490,49 @@ export class BattleRoyaleWorld {
         if (this.disposed || signal?.aborted) return;
         this.handleAssetReady(key, partialAssets);
       },
-      { signal, perFileTimeoutMs: 22_000 },
+      { signal, perFileTimeoutMs: 7_500 },
     );
     if (this.disposed || signal?.aborted) return;
-    this.assets = loaded;
+    loaded.ready = true;
     this.assetsReady = true;
-    this.assetsLabel = 'All 3D assets ready';
+    this.assetsLabel = 'Battlefield ready';
     this.assetsProgress = 100;
     onProgress?.(this.assetsLabel, 100);
+  }
 
-    // Lazy-load the heavy Ural-4320 truck in background after entering match
-    void loadUralTruckAsset().then((ural) => {
-      if (!ural || this.disposed || !this.assets) return;
-      this.assets.ural4320Scene = ural;
-      for (const v of this.vehicleMap.values()) {
-        if (v.data.kind === 'ural_4320') {
-          const replacement = createVehicleModel('ural_4320', v.data.color, this.assets);
-          replacement.position.copy(v.mesh.position);
-          replacement.rotation.copy(v.mesh.rotation);
-          this.scene.remove(v.mesh);
-          this.scene.add(replacement);
-          v.mesh = replacement;
+  /** Streams detailed concrete buildings, forests, GLB guns, vehicles, and operator rigs smoothly after launch. */
+  private startBackgroundStreaming(): void {
+    if (this.disposed || !this.assets) return;
+    this.streamAbortCtrl?.abort();
+    const ctrl = new AbortController();
+    this.streamAbortCtrl = ctrl;
+    const targetAssets = this.assets;
+    const isCompactViewport = Math.min(window.innerWidth, window.innerHeight) < 600;
+    const lightweightMode = this.graphicsQuality === 'low' || isCompactViewport;
+
+    void streamRemainingGameAssets(
+      targetAssets,
+      (key, partialAssets) => {
+        if (this.disposed || ctrl.signal.aborted) return;
+        this.handleAssetReady(key, partialAssets);
+      },
+      { signal: ctrl.signal, perFileTimeoutMs: 20_000, lightweightMode },
+    ).then(() => {
+      if (this.disposed || ctrl.signal.aborted || !this.assets) return;
+      return loadUralTruckAsset().then((ural) => {
+        if (!ural || this.disposed || ctrl.signal.aborted || !this.assets) return;
+        this.assets.ural4320Scene = ural;
+        for (const v of this.vehicleMap.values()) {
+          if (v.data.kind === 'ural_4320') {
+            const replacement = createVehicleModel('ural_4320', v.data.color, this.assets);
+            replacement.position.copy(v.mesh.position);
+            replacement.rotation.copy(v.mesh.rotation);
+            this.scene.remove(v.mesh);
+            this.scene.add(replacement);
+            v.mesh = replacement;
+          }
         }
-      }
+      });
     });
   }
 
@@ -1791,7 +1823,9 @@ export class BattleRoyaleWorld {
     }
 
     this.applyWorldTick(entities, vehicles, zone, this.aliveCount);
+    this.forceResize();
     this.startLoop();
+    this.startBackgroundStreaming();
   }
 
   public showLobbyStage(): void {
@@ -2338,13 +2372,18 @@ export class BattleRoyaleWorld {
     }
   }
 
+  public forceResize(): void {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
   private bindEvents(): void {
     const onResize = () => {
-      const w = this.container.clientWidth || window.innerWidth;
-      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
+      this.forceResize();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
@@ -3207,6 +3246,8 @@ export class BattleRoyaleWorld {
     this.disposed = true;
     this.loopRunning = false;
     this.matchActive = false;
+    this.streamAbortCtrl?.abort();
+    this.streamAbortCtrl = null;
     cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.paceTimerId);
     this.cleanupEvents();

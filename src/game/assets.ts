@@ -498,6 +498,7 @@ export async function loadUralTruckAsset(): Promise<THREE.Group | null> {
 export interface LoadAssetsOptions {
   signal?: AbortSignal;
   perFileTimeoutMs?: number;
+  lightweightMode?: boolean;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string, signal?: AbortSignal): Promise<T> {
@@ -598,18 +599,8 @@ export function releaseCachedGameAssets(assets: LoadedGameAssets | null): void {
   THREE.Cache.clear();
 }
 
-export async function loadAllGameAssets(
-  onProgress?: (label: string, pct: number) => void,
-  onAssetReady?: (key: LoadedAssetKey, assets: LoadedGameAssets) => void,
-  options?: LoadAssetsOptions,
-): Promise<LoadedGameAssets> {
-  const signal = options?.signal;
-  const perFileTimeoutMs = options?.perFileTimeoutMs ?? 20_000;
-  const gltfLoader = createConfiguredGltfLoader();
-  const fbxLoader = new FBXLoader();
-  THREE.Cache.enabled = true;
-
-  const out: LoadedGameAssets = {
+export function createEmptyGameAssets(): LoadedGameAssets {
+  return {
     eldredaScene: null,
     eldredaClips: {
       fast_run: null,
@@ -641,63 +632,99 @@ export async function loadAllGameAssets(
     heraH6Scene: null,
     ready: false,
   };
+}
+
+function yieldFrame(ms = 40, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const tid = window.setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      window.clearTimeout(tid);
+      resolve();
+    }, { once: true });
+  });
+}
+
+async function safeLoadGltf(
+  gltfLoader: GLTFLoader,
+  url: string,
+  label: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  retries = 0,
+  onDone?: (label: string) => void,
+) {
+  if (signal?.aborted) return null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal?.aborted) return null;
+    try {
+      const g = await withTimeout(gltfLoader.loadAsync(url), timeoutMs, label, signal);
+      if (signal?.aborted) return null;
+      onDone?.(label);
+      return g;
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || signal?.aborted) return null;
+      if (attempt === retries) {
+        console.warn(`[3D Assets] Skipped ${url}:`, err);
+        onDone?.(label);
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+async function safeLoadFbx(
+  fbxLoader: FBXLoader,
+  url: string,
+  label: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  onDone?: (label: string) => void,
+) {
+  if (signal?.aborted) return null;
+  try {
+    const f = await withTimeout(fbxLoader.loadAsync(url), timeoutMs, label, signal);
+    if (signal?.aborted) return null;
+    onDone?.(label);
+    return f;
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError' || signal?.aborted) return null;
+    console.warn(`[3D Assets] Skipped ${url}:`, err);
+    onDone?.(label);
+    return null;
+  }
+}
+
+/**
+ * Fast Wave 1 preload (~3.4 MB total) so gameplay launches in ~1-2 seconds on any device.
+ * Heavy optional GLB upgrades stream smoothly afterwards without blocking match launch.
+ */
+export async function loadEssentialGameAssets(
+  out: LoadedGameAssets,
+  onProgress?: (label: string, pct: number) => void,
+  onAssetReady?: (key: LoadedAssetKey, assets: LoadedGameAssets) => void,
+  options?: LoadAssetsOptions,
+): Promise<LoadedGameAssets> {
+  const signal = options?.signal;
+  const perFileTimeoutMs = options?.perFileTimeoutMs ?? 7_500;
+  const gltfLoader = createConfiguredGltfLoader();
+  THREE.Cache.enabled = true;
 
   let done = 0;
-  const total = 22;
+  const total = 5;
   const bump = (label: string) => {
     done++;
     onProgress?.(label, Math.round((done / total) * 100));
   };
 
-  const safeGltf = async (url: string, label: string) => {
-    if (signal?.aborted) return null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (signal?.aborted) return null;
-      try {
-        const g = await withTimeout(gltfLoader.loadAsync(url), perFileTimeoutMs, label, signal);
-        if (signal?.aborted) return null;
-        bump(label);
-        return g;
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError' || signal?.aborted) return null;
-        if (attempt === 1) {
-          console.warn(`[3D Assets] Failed to load ${url}:`, err);
-          bump(label);
-          return null;
-        }
-      }
-    }
-    return null;
-  };
-
-  const safeFbx = async (url: string, label: string) => {
-    if (signal?.aborted) return null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (signal?.aborted) return null;
-      try {
-        const f = await withTimeout(fbxLoader.loadAsync(url), perFileTimeoutMs, label, signal);
-        if (signal?.aborted) return null;
-        bump(label);
-        return f;
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError' || signal?.aborted) return null;
-        if (attempt === 1) {
-          console.warn(`[3D Assets] Failed to load ${url}:`, err);
-          bump(label);
-          return null;
-        }
-      }
-    }
-    return null;
-  };
-
-  // --- Wave 1: Lightweight world objects appear almost immediately! ---
+  // --- Wave 1: Lightweight world objects (~3.4 MB total) ---
   const [cloudsGltf, tropicalGltf, waterTankGltf, heraGltf, altCharGltf] = await Promise.all([
-    safeGltf('/assets/dubai_clouds.glb', 'Sky clouds'),
-    safeGltf('/assets/tropical_plant.glb', 'Tropical foliage'),
-    safeGltf('/assets/water_tank.glb', 'Water tank'),
-    safeGltf('/assets/hera_h6.glb', 'Hera H6 Asset'),
-    safeGltf('/assets/character_alt.glb', 'Island figure'),
+    safeLoadGltf(gltfLoader, '/assets/dubai_clouds.glb', 'Sky clouds', perFileTimeoutMs, signal, 0, bump),
+    safeLoadGltf(gltfLoader, '/assets/tropical_plant.glb', 'Tropical foliage', perFileTimeoutMs, signal, 0, bump),
+    safeLoadGltf(gltfLoader, '/assets/water_tank.glb', 'Water tank', perFileTimeoutMs, signal, 0, bump),
+    safeLoadGltf(gltfLoader, '/assets/hera_h6.glb', 'Island props', perFileTimeoutMs, signal, 0, bump),
+    safeLoadGltf(gltfLoader, '/assets/character_alt.glb', 'Island figure', perFileTimeoutMs, signal, 0, bump),
   ]);
 
   if (cloudsGltf) {
@@ -783,13 +810,34 @@ export async function loadAllGameAssets(
     onAssetReady?.('altChar', out);
   }
 
+  out.ready = true;
+  return out;
+}
+
+/**
+ * Streams high-detail buildings, forests, weapons, vehicles, and operator animations smoothly
+ * after gameplay starts, yielding between waves so FPS stays smooth and nothing is removed.
+ */
+export async function streamRemainingGameAssets(
+  out: LoadedGameAssets,
+  onAssetReady?: (key: LoadedAssetKey, assets: LoadedGameAssets) => void,
+  options?: LoadAssetsOptions,
+): Promise<LoadedGameAssets> {
+  const signal = options?.signal;
+  const perFileTimeoutMs = options?.perFileTimeoutMs ?? 20_000;
+  const gltfLoader = createConfiguredGltfLoader();
+  const fbxLoader = new FBXLoader();
+
   if (signal?.aborted) return out;
+  await yieldFrame(60, signal);
+  if (signal?.aborted) return out;
+
   // --- Wave 2: Concrete buildings, Ironhaven boulevard & real 3D forests ---
   const [streetGltf, concreteGltf, oakGltf, treeGltf] = await Promise.all([
-    safeGltf('/assets/street_avenue.glb', 'Avenue street'),
-    safeGltf('/assets/concrete_buildings.glb', 'Concrete buildings'),
-    safeGltf('/assets/oak_trees.glb', 'Oak trees'),
-    safeGltf('/assets/tree_animate.glb', 'Real 3D tree'),
+    safeLoadGltf(gltfLoader, '/assets/street_avenue.glb', 'Avenue street', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/concrete_buildings.glb', 'Concrete buildings', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/oak_trees.glb', 'Oak trees', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/tree_animate.glb', 'Real 3D tree', perFileTimeoutMs, signal),
   ]);
 
   if (streetGltf) {
@@ -1001,12 +1049,14 @@ export async function loadAllGameAssets(
   }
 
   if (signal?.aborted) return out;
+  await yieldFrame(60, signal);
+  if (signal?.aborted) return out;
   // --- Wave 3: Weapons, Japanese Houses & Small Pine Trees ---
   const [bizonGltf, vityazGltf, akScopeGltf, vssGltf] = await Promise.all([
-    safeGltf('/assets/pp19_bizon.glb', 'PP-19 Bizon SMG'),
-    safeGltf('/assets/pp19_vityaz.glb', 'PP-19-01 Vityaz SMG'),
-    safeGltf('/assets/ak47_scope.glb', 'AK-47 Scoped'),
-    safeGltf('/assets/vss.glb', 'VSS Vintorez'),
+    safeLoadGltf(gltfLoader, '/assets/pp19_bizon.glb', 'PP-19 Bizon SMG', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/pp19_vityaz.glb', 'PP-19-01 Vityaz SMG', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/ak47_scope.glb', 'AK-47 Scoped', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/vss.glb', 'VSS Vintorez', perFileTimeoutMs, signal),
   ]);
   if (bizonGltf) out.pp19BizonScene = normalizeWeaponToLength(bizonGltf.scene, 0.74);
   if (vityazGltf) out.pp19VityazScene = normalizeWeaponToLength(vityazGltf.scene, 0.72);
@@ -1014,9 +1064,13 @@ export async function loadAllGameAssets(
   if (vssGltf) out.vssScene = normalizeWeaponToLength(vssGltf.scene, 0.9);
   if (bizonGltf || vityazGltf || akScopeGltf || vssGltf) onAssetReady?.('weapons', out);
 
+  if (signal?.aborted) return out;
+  await yieldFrame(60, signal);
+  if (signal?.aborted) return out;
+
   const [houseGltf, smallTreeGltf] = await Promise.all([
-    safeGltf('/assets/house_jp.glb', 'Abandoned house'),
-    safeGltf('/assets/small_trees.glb', 'Pine/Small trees'),
+    safeLoadGltf(gltfLoader, '/assets/house_jp.glb', 'Abandoned house', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/small_trees.glb', 'Pine/Small trees', perFileTimeoutMs, signal),
   ]);
 
   if (houseGltf) {
@@ -1072,44 +1126,59 @@ export async function loadAllGameAssets(
   }
 
   if (signal?.aborted) return out;
+  await yieldFrame(60, signal);
+  if (signal?.aborted) return out;
   // --- Wave 4: Vehicles + Eldreda Operator & FBX combat animations ---
   const [vazGltf, fordGltf] = await Promise.all([
-    safeGltf('/assets/vaz_2101.glb', 'VAZ-2101 Sedan'),
-    safeGltf('/assets/ford_transit.glb', 'Ford Transit Van'),
+    safeLoadGltf(gltfLoader, '/assets/vaz_2101.glb', 'VAZ-2101 Sedan', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/ford_transit.glb', 'Ford Transit Van', perFileTimeoutMs, signal),
   ]);
   if (vazGltf) out.vaz2101Scene = normalizeVehicleToLength(vazGltf.scene, 4.3, false);
   if (fordGltf) out.fordTransitScene = normalizeVehicleToLength(fordGltf.scene, 5.2, true);
   if (vazGltf || fordGltf) onAssetReady?.('vehicles', out);
 
-  const [eldredaGltf, fastRunFbx, gunplayFbx, hitReactionFbx, reloadingFbx] = await Promise.all([
-    safeGltf('/assets/eldreda.glb', 'Operator rig'),
-    safeFbx('/assets/fast_run.fbx', 'Fast Run motion'),
-    safeFbx('/assets/gunplay.fbx', 'Gunplay motion'),
-    safeFbx('/assets/hit_reaction.fbx', 'Hit Reaction motion'),
-    safeFbx('/assets/reloading.fbx', 'Reloading motion'),
-  ]);
+  if (!options?.lightweightMode && !signal?.aborted) {
+    await yieldFrame(80, signal);
+    const [eldredaGltf, fastRunFbx, gunplayFbx, hitReactionFbx, reloadingFbx] = await Promise.all([
+      safeLoadGltf(gltfLoader, '/assets/eldreda.glb', 'Operator rig', perFileTimeoutMs, signal),
+      safeLoadFbx(fbxLoader, '/assets/fast_run.fbx', 'Fast Run motion', perFileTimeoutMs, signal),
+      safeLoadFbx(fbxLoader, '/assets/gunplay.fbx', 'Gunplay motion', perFileTimeoutMs, signal),
+      safeLoadFbx(fbxLoader, '/assets/hit_reaction.fbx', 'Hit Reaction motion', perFileTimeoutMs, signal),
+      safeLoadFbx(fbxLoader, '/assets/reloading.fbx', 'Reloading motion', perFileTimeoutMs, signal),
+    ]);
 
-  if (eldredaGltf) {
-    const normalized = normalizeModelToHeight(eldredaGltf.scene, 1.76);
-    out.eldredaScene = normalized;
+    if (eldredaGltf && !signal?.aborted) {
+      const normalized = normalizeModelToHeight(eldredaGltf.scene, 1.76);
+      out.eldredaScene = normalized;
 
-    const pairs: Array<[keyof RetargetedClipSet, THREE.Group | null]> = [
-      ['fast_run', fastRunFbx],
-      ['gunplay', gunplayFbx],
-      ['hit_reaction', hitReactionFbx],
-      ['reloading', reloadingFbx],
-    ];
-    for (const [key, fbx] of pairs) {
-      if (fbx && fbx.animations && fbx.animations.length > 0) {
-        const retargeted = retargetMixamoClipToTarget(fbx, fbx.animations[0], normalized, key);
-        if (retargeted) out.eldredaClips[key] = retargeted;
+      const pairs: Array<[keyof RetargetedClipSet, THREE.Group | null]> = [
+        ['fast_run', fastRunFbx],
+        ['gunplay', gunplayFbx],
+        ['hit_reaction', hitReactionFbx],
+        ['reloading', reloadingFbx],
+      ];
+      for (const [key, fbx] of pairs) {
+        if (fbx && fbx.animations && fbx.animations.length > 0) {
+          const retargeted = retargetMixamoClipToTarget(fbx, fbx.animations[0], normalized, key);
+          if (retargeted) out.eldredaClips[key] = retargeted;
+        }
       }
+      onAssetReady?.('eldreda', out);
     }
-    onAssetReady?.('eldreda', out);
   }
 
-  if (signal?.aborted) return out;
-  out.ready = true;
+  return out;
+}
+
+export async function loadAllGameAssets(
+  onProgress?: (label: string, pct: number) => void,
+  onAssetReady?: (key: LoadedAssetKey, assets: LoadedGameAssets) => void,
+  options?: LoadAssetsOptions,
+): Promise<LoadedGameAssets> {
+  const out = createEmptyGameAssets();
+  await loadEssentialGameAssets(out, onProgress, onAssetReady, options);
+  if (options?.signal?.aborted) return out;
+  await streamRemainingGameAssets(out, onAssetReady, options);
   return out;
 }
 

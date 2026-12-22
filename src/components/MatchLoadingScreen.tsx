@@ -28,7 +28,7 @@ export function MatchLoadingScreen({ loading, rosterId, onCancel, onRetry }: Mat
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col justify-between bg-white text-zinc-900 select-none overflow-hidden"
+      className="relative w-[1280px] h-[720px] flex flex-col justify-between bg-white text-zinc-900 select-none overflow-hidden"
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Clean geometric red/white backdrop accent */}
@@ -41,13 +41,13 @@ export function MatchLoadingScreen({ loading, rosterId, onCancel, onRetry }: Mat
       />
 
       {/* Corner Brand Logo */}
-      <header className="relative z-10 flex items-center justify-between px-6 py-5 border-b border-zinc-200">
+      <header className="relative z-10 flex items-center justify-between px-8 py-4 border-b border-zinc-200">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-red-600 text-white flex items-center justify-center font-bold text-lg tracking-tight" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+          <div className="w-9 h-9 bg-red-600 text-white flex items-center justify-center font-bold text-base tracking-tight" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
             AB
           </div>
           <span
-            className="text-2xl font-bold tracking-tight text-zinc-900 leading-none"
+            className="text-xl font-bold tracking-tight text-zinc-900 leading-none"
             style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
           >
             AURA <span className="text-red-600">BOYES</span>
@@ -62,25 +62,24 @@ export function MatchLoadingScreen({ loading, rosterId, onCancel, onRetry }: Mat
       </header>
 
       {/* Center Stage: Selected Fighter + Progress Readout */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-6 gap-6">
-        <div className="w-44 h-52 sm:w-52 sm:h-60">
+      <main className="relative z-10 flex-1 flex flex-row items-center justify-center px-10 py-4 gap-12 min-h-0">
+        <div className="w-[220px] h-[320px] shrink-0 flex items-end justify-center">
           <AuraCharacterSprite rosterId={rosterId} className="w-full h-full" />
         </div>
 
-        <div className="w-full max-w-md text-center space-y-2">
-          <h2
-            className="text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900"
-            style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-          >
-            {hasError ? 'Connection Interrupted' : loading.phase === 'MatchLoadingComplete' ? 'Ready to Deploy' : 'Preparing Match'}
-          </h2>
-          <p className="text-sm text-zinc-600">
-            {roster.name} · {roster.defaultWeaponLabel} · {roster.skill.name}
-          </p>
-        </div>
+        <div className="w-[460px] space-y-4">
+          <div className="space-y-1">
+            <h2
+              className="text-4xl font-bold tracking-tight text-zinc-900"
+              style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+            >
+              {hasError ? 'Match Launch Paused' : loading.phase === 'MatchLoadingComplete' ? 'Ready to Deploy' : 'Deploying to Island'}
+            </h2>
+            <p className="text-sm text-zinc-600">
+              {roster.name} · {roster.defaultWeaponLabel} · {roster.skill.name}
+            </p>
+          </div>
 
-        {/* Progress Bar & Status */}
-        <div className="w-full max-w-lg space-y-3">
           {hasError ? (
             <div className="flex items-start gap-3 p-4 bg-red-50 border border-red-200 text-red-900 text-sm">
               <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
@@ -100,21 +99,12 @@ export function MatchLoadingScreen({ loading, rosterId, onCancel, onRetry }: Mat
                   style={{ width: `${pct}%` }}
                 />
               </div>
-              {loading.slowConnection && (
-                <p className="text-xs text-zinc-500 text-center">
-                  Slow connection detected. You can keep waiting or cancel and retry.
-                </p>
-              )}
+              <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] text-center text-zinc-500">
+                <span className={pct >= 12 ? 'text-red-600 font-semibold' : ''}>Match Room</span>
+                <span className={pct >= 65 ? 'text-red-600 font-semibold' : ''}>Island Terrain</span>
+                <span className={pct >= 98 ? 'text-red-600 font-semibold' : ''}>Deploying</span>
+              </div>
             </>
-          )}
-
-          {/* Stage checklist indicators */}
-          {!hasError && (
-            <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] text-center text-zinc-500">
-              <span className={pct >= 12 ? 'text-red-600 font-semibold' : ''}>Server</span>
-              <span className={pct >= 75 ? 'text-red-600 font-semibold' : ''}>Map Assets</span>
-              <span className={pct >= 98 ? 'text-red-600 font-semibold' : ''}>Roster & HUD</span>
-            </div>
           )}
         </div>
       </main>
