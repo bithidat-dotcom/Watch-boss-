@@ -1,13 +1,15 @@
 import { AlertTriangle, RotateCcw, X } from 'lucide-react';
 import type { LoadingSnapshot } from '../game/matchLifecycle';
 import { AURA_ROSTER_BY_ID, type AuraRosterId } from '../game/roster';
-import { AuraCharacterSprite } from './AuraCharacterSprite';
+
+export const LOADING_SPLASH_BG = '/assets/aistudio/Gemini_Generated_Image_ae410fb8fa30b680_cc28ef67.jpeg';
 
 interface MatchLoadingScreenProps {
   loading: LoadingSnapshot;
   rosterId: AuraRosterId;
-  onCancel: () => void;
-  onRetry: () => void;
+  onCancel?: () => void;
+  onRetry?: () => void;
+  bootMode?: boolean;
 }
 
 const MODE_LABELS: Record<string, string> = {
@@ -17,118 +19,169 @@ const MODE_LABELS: Record<string, string> = {
 };
 
 /**
- * Dedicated full-screen loading overlay rendered strictly between:
- * START MATCH click -> ServerConnectAndAssetLoadState -> MatchLoadingComplete.
- * Unmounts cleanly once GameplayHUDState begins.
+ * Full 1280x720 16:9 loading page using the dedicated Aura Boyes / Watch Boss key art.
+ * Rendered cleanly both on game startup (brief asset warmup) and when starting a match.
  */
-export function MatchLoadingScreen({ loading, rosterId, onCancel, onRetry }: MatchLoadingScreenProps) {
+export function MatchLoadingScreen({
+  loading,
+  rosterId,
+  onCancel,
+  onRetry,
+  bootMode = false,
+}: MatchLoadingScreenProps) {
   const roster = AURA_ROSTER_BY_ID[rosterId];
   const pct = Math.max(0, Math.min(100, loading.progress));
   const hasError = Boolean(loading.error);
 
   return (
     <div
-      className="relative w-[1280px] h-[720px] flex flex-col justify-between bg-white text-zinc-900 select-none overflow-hidden"
+      className="relative w-[1280px] h-[720px] flex flex-col justify-between bg-zinc-950 text-white select-none overflow-hidden game-surface-locked"
       onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
     >
-      {/* Clean geometric red/white backdrop accent */}
+      {/* Full vivid 16:9 Loading Page Artwork */}
+      <img
+        src={LOADING_SPLASH_BG}
+        alt="Aura Boyes Loading"
+        draggable={false}
+        referrerPolicy="no-referrer"
+        onDragStart={(e) => e.preventDefault()}
+        onContextMenu={(e) => e.preventDefault()}
+        className="absolute inset-0 w-full h-full object-cover object-center game-img-locked"
+      />
+
+      {/* Bottom readability scrim only — keeps WATCH BOSS logo & all flying characters bright & clear */}
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-x-0 bottom-0 h-[250px] pointer-events-none"
         style={{
           background:
-            'radial-gradient(circle at 78% 24%, rgba(220,38,38,0.10), transparent 46%), radial-gradient(circle at 15% 88%, rgba(220,38,38,0.08), transparent 42%), #ffffff',
+            'linear-gradient(to top, rgba(9,9,11,0.94) 0%, rgba(9,9,11,0.72) 52%, rgba(9,9,11,0) 100%)',
         }}
       />
 
-      {/* Corner Brand Logo */}
-      <header className="relative z-10 flex items-center justify-between px-8 py-4 border-b border-zinc-200">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 bg-red-600 text-white flex items-center justify-center font-bold text-base tracking-tight" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
-            AB
-          </div>
-          <span
-            className="text-xl font-bold tracking-tight text-zinc-900 leading-none"
+      {/* Top-Right Compact Mode / Squad Badge (leaves top-left WATCH BOSS mark open) */}
+      <header className="relative z-10 flex items-center justify-end px-[28px] pt-[18px]">
+        <div className="flex items-center gap-3 bg-black/62 backdrop-blur-md border border-white/20 px-4 py-2 shadow-xl">
+          <div
+            className="px-2 py-0.5 bg-red-600 text-white font-bold text-sm tracking-tight leading-none"
             style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
           >
-            AURA <span className="text-red-600">BOYES</span>
+            AURA BOYES
+          </div>
+          <span className="text-xs font-semibold text-zinc-200 tracking-wide">
+            {bootMode ? 'GAME STARTING' : `${MODE_LABELS[loading.mode] ?? loading.mode} · ${roster.name.toUpperCase()}`}
           </span>
-        </div>
-
-        <div className="text-xs font-medium text-zinc-500">
-          {MODE_LABELS[loading.mode] ?? loading.mode}
-          <span aria-hidden="true" className="mx-2">·</span>
-          {roster.name}
         </div>
       </header>
 
-      {/* Center Stage: Selected Fighter + Progress Readout */}
-      <main className="relative z-10 flex-1 flex flex-row items-center justify-center px-10 py-4 gap-12 min-h-0">
-        <div className="w-[220px] h-[320px] shrink-0 flex items-end justify-center">
-          <AuraCharacterSprite rosterId={rosterId} className="w-full h-full" />
-        </div>
-
-        <div className="w-[460px] space-y-4">
-          <div className="space-y-1">
-            <h2
-              className="text-4xl font-bold tracking-tight text-zinc-900"
-              style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-            >
-              {hasError ? 'Match Launch Paused' : loading.phase === 'MatchLoadingComplete' ? 'Ready to Deploy' : 'Deploying to Island'}
-            </h2>
-            <p className="text-sm text-zinc-600">
-              {roster.name} · {roster.defaultWeaponLabel} · {roster.skill.name}
-            </p>
-          </div>
-
-          {hasError ? (
-            <div className="flex items-start gap-3 p-4 bg-red-50 border border-red-200 text-red-900 text-sm">
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-              <p className="leading-relaxed">{loading.error}</p>
+      {/* Bottom Docked Progress Bar & Controls */}
+      <footer className="relative z-10 px-[36px] pb-[26px] pt-[16px] space-y-3">
+        {hasError ? (
+          <div className="flex items-center justify-between gap-4 bg-red-950/90 border border-red-500 px-4 py-3 shadow-2xl">
+            <div className="flex items-center gap-3 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold uppercase tracking-wider text-red-300">
+                  Match Launch Paused
+                </div>
+                <p className="text-sm text-white truncate">{loading.error}</p>
+              </div>
             </div>
-          ) : (
-            <>
-              <div className="flex items-baseline justify-between gap-4 text-sm">
-                <span className="font-medium text-zinc-800 truncate">{loading.statusText}</span>
-                <span className="font-mono font-semibold tabular-nums text-red-600 text-lg shrink-0">
-                  {pct}%
-                </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {onCancel && (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold game-btn"
+                >
+                  <X className="w-4 h-4" /> Cancel
+                </button>
+              )}
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold game-btn"
+                >
+                  <RotateCcw className="w-4 h-4" /> Retry
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="flex items-end justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                {!bootMode && (
+                  <div className="w-11 h-11 bg-zinc-900/90 border border-white/25 overflow-hidden shrink-0">
+                    <img
+                      src={roster.imagePath}
+                      alt={roster.name}
+                      draggable={false}
+                      className="w-full h-full object-cover object-top scale-125 game-img-locked"
+                    />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div
+                    className="text-2xl font-bold tracking-tight text-white leading-none hud-text-shadow"
+                    style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+                  >
+                    {bootMode
+                      ? 'AURA BOYES · INITIALIZING'
+                      : loading.phase === 'MatchLoadingComplete'
+                        ? 'READY TO DEPLOY'
+                        : 'DEPLOYING TO ISLAND'}
+                  </div>
+                  <div className="text-xs font-medium text-zinc-200 mt-1 truncate">
+                    {loading.statusText}
+                  </div>
+                </div>
               </div>
-              <div className="w-full h-3 bg-zinc-200 overflow-hidden">
-                <div
-                  className="h-full bg-red-600 transition-all duration-200 ease-out"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] text-center text-zinc-500">
-                <span className={pct >= 12 ? 'text-red-600 font-semibold' : ''}>Match Room</span>
-                <span className={pct >= 65 ? 'text-red-600 font-semibold' : ''}>Island Terrain</span>
-                <span className={pct >= 98 ? 'text-red-600 font-semibold' : ''}>Deploying</span>
-              </div>
-            </>
-          )}
-        </div>
-      </main>
 
-      {/* Bottom Controls: Cancel / Retry */}
-      <footer className="relative z-10 flex items-center justify-center gap-3 px-6 py-5 border-t border-zinc-200 bg-zinc-50">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-900 font-semibold text-sm game-btn whitespace-nowrap shrink-0"
-        >
-          <X className="w-4 h-4" />
-          Cancel
-        </button>
+              <div className="flex items-center gap-4 shrink-0">
+                <div className="text-right">
+                  <span
+                    className="text-3xl font-bold font-mono tabular-nums text-white leading-none hud-text-shadow"
+                  >
+                    {pct}%
+                  </span>
+                </div>
+                {onCancel && !bootMode && (
+                  <button
+                    type="button"
+                    onClick={onCancel}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-black/70 hover:bg-black/90 border border-white/25 text-white text-xs font-bold game-btn"
+                  >
+                    <X className="w-3.5 h-3.5" /> Cancel
+                  </button>
+                )}
+              </div>
+            </div>
 
-        {hasError && (
-          <button
-            type="button"
-            onClick={onRetry}
-            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-red-600 hover:bg-red-700 text-white font-semibold text-sm game-btn whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="w-4 h-4" />
-            Retry
-          </button>
+            {/* High-contrast Red & Lime Loading Bar */}
+            <div className="w-full h-3.5 bg-white/20 border border-white/25 overflow-hidden shadow-lg">
+              <div
+                className="h-full transition-all duration-150 ease-out"
+                style={{
+                  width: `${pct}%`,
+                  background: 'linear-gradient(90deg, #dc2626 0%, #ef4444 72%, #a3e635 100%)',
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-zinc-300">
+              <span className={pct >= 15 ? 'text-lime-400' : ''}>
+                {bootMode ? '1. Game Engine' : '1. Server Room'}
+              </span>
+              <span className={pct >= 60 ? 'text-lime-400' : ''}>
+                {bootMode ? '2. Lobby Assets' : '2. Island Map'}
+              </span>
+              <span className={pct >= 98 ? 'text-lime-400' : ''}>
+                {bootMode ? '3. Entering Lobby' : '3. Deploying'}
+              </span>
+            </div>
+          </div>
         )}
       </footer>
     </div>

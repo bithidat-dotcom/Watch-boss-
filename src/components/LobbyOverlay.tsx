@@ -269,7 +269,7 @@ export function LobbyOverlay({
     if (!usernameLocked && draftName.trim().length >= 2) {
       onRegisterProfile(draftName.trim());
     }
-    if (currentRoom && isHost) {
+    if (currentRoom && isHost && currentRoom.phase === 'lobby' && currentRoom.mode === mode) {
       onStartMatch(currentRoom.mode);
     } else {
       onQuickStart(effectiveName, activeRoster.netCharacter, mode);

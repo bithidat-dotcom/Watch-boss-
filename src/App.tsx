@@ -4,7 +4,7 @@ import { BrArmoryModal } from './components/BrArmoryModal';
 import { BrHud } from './components/BrHud';
 import { BrMapModal } from './components/BrMapModal';
 import { LobbyOverlay } from './components/LobbyOverlay';
-import { MatchLoadingScreen } from './components/MatchLoadingScreen';
+import { LOADING_SPLASH_BG, MatchLoadingScreen } from './components/MatchLoadingScreen';
 import { BattleRoyaleWorld, type BrHudSnapshot } from './game/brWorld';
 import {
   MatchLifecycleController,
@@ -22,7 +22,7 @@ import type {
   ServerMsg,
   VehicleNetState,
 } from './game/netTypes';
-import { AURA_ROSTER_BY_ID, DEFAULT_ROSTER_ID, type AuraRosterId } from './game/roster';
+import { AURA_ROSTER, AURA_ROSTER_BY_ID, DEFAULT_ROSTER_ID, type AuraRosterId } from './game/roster';
 import type { HealDef } from './game/weapons';
 
 interface EndedInfo {
@@ -155,10 +155,17 @@ export function App() {
   const quickSoloPendingRef = useRef(false);
   const youIdRef = useRef<string | null>(null);
   const matchReadyResolverRef = useRef<((payload: PendingMatchPayload) => void) | null>(null);
+  const payloadTimeoutRef = useRef<number | null>(null);
   const lastLaunchParamsRef = useRef<{ kind: 'quick'; playerName: string; mode: MapMode } | { kind: 'host'; mode: MapMode } | null>(null);
   const rosterIdRef = useRef<AuraRosterId>(DEFAULT_ROSTER_ID);
   const previewWeaponRef = useRef<string>(AURA_ROSTER_BY_ID[DEFAULT_ROSTER_ID].defaultWeaponId ?? 'p90');
   const gfxRef = useRef<GraphicsQuality>('high');
+
+  const [bootState, setBootState] = useState<{ active: boolean; progress: number; status: string }>({
+    active: true,
+    progress: 14,
+    status: 'Starting Aura Boyes...',
+  });
 
   const [viewport, setViewport] = useState(() => ({
     vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -288,10 +295,49 @@ export function App() {
     await enterFullscreenAndLandscape();
   }, [enterFullscreenAndLandscape]);
 
-  /** Strict teardown ensuring zero map/WebGL leaks back into Lobby. */
-  const disposeMatchWorld = useCallback(() => {
-    quickSoloPendingRef.current = false;
-    matchReadyResolverRef.current = null;
+  // Fast initial game-launch splash (~750ms max 1.5s) preloading ONLY Lobby backdrop & 4 character cutouts
+  useEffect(() => {
+    let cancelled = false;
+    const urls = [
+      LOADING_SPLASH_BG,
+      '/assets/aistudio/Gemini_Generated_Image_02881386556b82ad_b251ff2a.jpeg',
+      ...AURA_ROSTER.map((r) => r.imagePath),
+    ];
+    let loadedCount = 0;
+    const preloadImg = (src: string) =>
+      new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = src;
+      }).then(() => {
+        if (cancelled) return;
+        loadedCount += 1;
+        const pct = Math.min(92, 18 + Math.round((loadedCount / urls.length) * 74));
+        setBootState((prev) => (prev.active ? { ...prev, progress: pct, status: 'Preparing lobby...' } : prev));
+      });
+
+    const minDelay = new Promise<void>((r) => window.setTimeout(r, 700));
+    const maxCap = new Promise<void>((r) => window.setTimeout(r, 1500));
+
+    void Promise.race([
+      Promise.all([minDelay, ...urls.map(preloadImg)]),
+      maxCap,
+    ]).then(() => {
+      if (cancelled) return;
+      setBootState({ active: true, progress: 100, status: 'Entering lobby...' });
+      window.setTimeout(() => {
+        if (!cancelled) setBootState({ active: false, progress: 100, status: 'Ready' });
+      }, 120);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /** Disposes only the WebGL/3D world resources without wiping active match-start handshakes. */
+  const disposeWorldResourcesOnly = useCallback(() => {
     const w = worldRef.current;
     if (w) {
       worldRef.current = null;
@@ -304,6 +350,17 @@ export function App() {
     setModal('none');
     setWebglError(null);
   }, []);
+
+  /** Strict full teardown (Cancel / Exit / Return to Lobby / Fail): clears pending handshakes + 3D world. */
+  const disposeMatchWorld = useCallback(() => {
+    quickSoloPendingRef.current = false;
+    matchReadyResolverRef.current = null;
+    if (payloadTimeoutRef.current !== null) {
+      window.clearTimeout(payloadTimeoutRef.current);
+      payloadTimeoutRef.current = null;
+    }
+    disposeWorldResourcesOnly();
+  }, [disposeWorldResourcesOnly]);
 
   /**
    * Initialize lifecycle controller + lightweight WebSocket lobby connection.
@@ -390,6 +447,10 @@ export function App() {
           if (matchReadyResolverRef.current) {
             const resolve = matchReadyResolverRef.current;
             matchReadyResolverRef.current = null;
+            if (payloadTimeoutRef.current !== null) {
+              window.clearTimeout(payloadTimeoutRef.current);
+              payloadTimeoutRef.current = null;
+            }
             resolve(payload);
           } else if (lifecycleCtrl.getPhase() === 'LobbyState') {
             void runMatchLoadFlow(msg.room.mode, Promise.resolve(payload));
@@ -463,7 +524,7 @@ export function App() {
    * 1. Enter ServerConnectAndAssetLoadState (renders MatchLoadingScreen immediately).
    * 2. Instantiate BattleRoyaleWorld ONLY now (zero map in Lobby!).
    * 3. Load lightweight essential assets (~1-2s) asynchronously with 0-100% progress.
-   * 4. Wait for server match_started payload.
+   * 4. Wait for server match_started payload (without ever clearing active handshakes!).
    * 5. Init 3D world & stream high-detail buildings/forests/weapons smoothly in background.
    */
   const runMatchLoadFlow = useCallback(async (mode: MapMode, matchPayloadPromise: Promise<PendingMatchPayload>) => {
@@ -480,7 +541,8 @@ export function App() {
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
       if (signal.aborted) return;
 
-      disposeMatchWorld();
+      // Clear only any old 3D world resources — DO NOT clear quickSoloPendingRef or matchReadyResolverRef!
+      disposeWorldResourcesOnly();
 
       let world: BattleRoyaleWorld;
       try {
@@ -547,7 +609,7 @@ export function App() {
       const msg = err instanceof Error ? err.message : 'Failed to load match.';
       lifecycleCtrl.failLoad(msg);
     }
-  }, [disposeMatchWorld, savedUsername]);
+  }, [disposeWorldResourcesOnly, savedUsername]);
 
   const waitForMatchStarted = useCallback((signal: AbortSignal): Promise<PendingMatchPayload> => {
     return new Promise((resolve, reject) => {
@@ -615,9 +677,15 @@ export function App() {
     lastLaunchParamsRef.current = { kind: 'quick', playerName, mode };
     quickSoloPendingRef.current = true;
 
+    if (payloadTimeoutRef.current !== null) {
+      window.clearTimeout(payloadTimeoutRef.current);
+      payloadTimeoutRef.current = null;
+    }
+
     const payloadPromise = new Promise<PendingMatchPayload>((resolve, reject) => {
       matchReadyResolverRef.current = resolve;
-      window.setTimeout(() => {
+      payloadTimeoutRef.current = window.setTimeout(() => {
+        payloadTimeoutRef.current = null;
         if (matchReadyResolverRef.current === resolve) {
           matchReadyResolverRef.current = null;
           reject(new Error('Game server did not respond in time. Please retry.'));
@@ -649,9 +717,14 @@ export function App() {
     }
 
     lastLaunchParamsRef.current = { kind: 'host', mode };
+    if (payloadTimeoutRef.current !== null) {
+      window.clearTimeout(payloadTimeoutRef.current);
+      payloadTimeoutRef.current = null;
+    }
     const payloadPromise = new Promise<PendingMatchPayload>((resolve, reject) => {
       matchReadyResolverRef.current = resolve;
-      window.setTimeout(() => {
+      payloadTimeoutRef.current = window.setTimeout(() => {
+        payloadTimeoutRef.current = null;
         if (matchReadyResolverRef.current === resolve) {
           matchReadyResolverRef.current = null;
           reject(new Error('Game server did not respond in time. Please retry.'));
@@ -732,14 +805,37 @@ export function App() {
         className="relative overflow-hidden bg-zinc-950 shadow-[0_0_60px_rgba(0,0,0,0.85)]"
         style={{ width: `${gameW}px`, height: `${gameH}px` }}
       >
-        {/* Match-only WebGL mount container: stays completely empty in LobbyState */}
+        {/* Match-only WebGL mount container: empty in LobbyState, always keeps non-zero 16:9 layout box */}
         <div
           ref={mountRef}
-          className={`w-full h-full ${showLobby ? 'hidden pointer-events-none' : 'block bg-zinc-950'}`}
+          className={`w-full h-full ${showLobby || bootState.active ? 'opacity-0 pointer-events-none' : 'opacity-100 bg-zinc-950'}`}
         />
 
+        {/* 0. Initial Game Startup Loading Screen (briefly warms Lobby artwork & cutouts) */}
+        {bootState.active && showLobby && (
+          <div
+            className="absolute left-1/2 top-1/2 overflow-hidden z-40"
+            style={{
+              width: '1280px',
+              height: '720px',
+              transform: `translate(-50%, -50%) scale(${stageScale})`,
+              transformOrigin: 'center center',
+            }}
+          >
+            <MatchLoadingScreen
+              bootMode
+              rosterId={rosterId}
+              loading={{
+                ...INITIAL_LOADING,
+                progress: bootState.progress,
+                statusText: bootState.status,
+              }}
+            />
+          </div>
+        )}
+
         {/* 1. LobbyState — Fixed 1280x720 scaled 16:9 stage (zero moving buttons or changing character sizes) */}
-        {showLobby && (
+        {!bootState.active && showLobby && (
           <div
             className="absolute left-1/2 top-1/2 overflow-hidden"
             style={{
