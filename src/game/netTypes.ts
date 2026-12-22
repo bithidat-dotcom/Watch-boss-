@@ -202,6 +202,7 @@ export type ClientMsg =
   | { type: 'search_player'; query: string }
   | { type: 'create_room'; name: string; playerName: string; playerId?: string; maxPlayers: number; serverType: ServerType; password?: string; mode: MapMode; character: 'eldreda' | 'soldier'; rosterId?: AuraRosterId; weaponId?: string }
   | { type: 'join_room'; roomIdOrCode: string; playerName: string; playerId?: string; password?: string; character: 'eldreda' | 'soldier'; rosterId?: AuraRosterId; weaponId?: string }
+  | { type: 'sync_firebase_room'; roomId: string; code: string; name: string; serverType: ServerType; hasPassword: boolean; mode: MapMode; maxPlayers: number; isHost: boolean; playerName: string; playerId?: string; character: 'eldreda' | 'soldier'; rosterId?: AuraRosterId; weaponId?: string }
   | { type: 'update_lobby_loadout'; rosterId: AuraRosterId; weaponId: string }
   | { type: 'leave_room' }
   | { type: 'set_ready'; ready: boolean }

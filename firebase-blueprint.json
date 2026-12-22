@@ -1,0 +1,453 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Publicly searchable non-PII player profile and online server presence",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Game player tag (e.g. WZ-8A2K9P)",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^WZ-[A-Z0-9]{4,10}$"
+        },
+        "username": {
+          "type": "string",
+          "description": "1-time locked display username",
+          "minLength": 2,
+          "maxLength": 18,
+          "pattern": "^[a-zA-Z0-9_ \\-]+$"
+        },
+        "usernameLower": {
+          "type": "string",
+          "description": "Lowercase username for prefix queries",
+          "minLength": 2,
+          "maxLength": 18
+        },
+        "usernameLocked": {
+          "type": "boolean",
+          "description": "Whether the 1-time username has been locked"
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Online presence flag"
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Current active server room code or empty string",
+          "minLength": 0,
+          "maxLength": 10
+        },
+        "roomName": {
+          "type": "string",
+          "description": "Current active server room name or empty string",
+          "minLength": 0,
+          "maxLength": 28
+        },
+        "wins": {
+          "type": "number",
+          "description": "Total Battle Royale victories"
+        },
+        "kills": {
+          "type": "number",
+          "description": "Total eliminations"
+        },
+        "matchesPlayed": {
+          "type": "number",
+          "description": "Total matches played"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "playerId",
+        "username",
+        "usernameLower",
+        "usernameLocked",
+        "online",
+        "roomCode",
+        "roomName",
+        "wins",
+        "kills",
+        "matchesPlayed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Strictly isolated PII owned by the authenticated player",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account update timestamp"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "ServerRoom": {
+      "title": "ServerRoom",
+      "description": "Multiplayer Private or Public Battle Royale server room managed in Firestore",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Room document ID",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "description": "Short join code",
+          "minLength": 4,
+          "maxLength": 10,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Server display name",
+          "minLength": 1,
+          "maxLength": 28
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Host player Auth UID",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Host player display name",
+          "minLength": 1,
+          "maxLength": 18
+        },
+        "serverType": {
+          "type": "string",
+          "enum": ["private", "public"],
+          "description": "Private nearby room or Public Battle Royale server"
+        },
+        "hasPassword": {
+          "type": "boolean",
+          "description": "Whether joining requires a password hash check"
+        },
+        "passwordTag": {
+          "type": "string",
+          "description": "16-char hex verifier tag for client typo feedback",
+          "minLength": 0,
+          "maxLength": 16,
+          "pattern": "^[a-f0-9]{0,16}$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["islands_br", "friendly", "explore"],
+          "description": "Map gameplay mode"
+        },
+        "maxPlayers": {
+          "type": "number",
+          "description": "Maximum allowed players (2-16 private, 2-100 public)"
+        },
+        "playerCount": {
+          "type": "number",
+          "description": "Current joined players count"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["lobby", "playing", "ended"],
+          "description": "Room lifecycle phase"
+        },
+        "winnerName": {
+          "type": "string",
+          "description": "Match winner name or empty string",
+          "minLength": 0,
+          "maxLength": 18
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "hostUid",
+        "hostName",
+        "serverType",
+        "hasPassword",
+        "passwordTag",
+        "mode",
+        "maxPlayers",
+        "playerCount",
+        "phase",
+        "winnerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomSecretLock": {
+      "title": "RoomSecretLock",
+      "description": "Write-only room password hash verified server-side by security rules",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Host player Auth UID",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "Salted SHA-256 hex digest of room password",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{0,64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["roomId", "hostUid", "passwordHash", "createdAt"]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Joined player loadout and readiness inside a server room lobby",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Member Auth UID",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Game player tag",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^WZ-[A-Z0-9]{4,10}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Member display username",
+          "minLength": 1,
+          "maxLength": 18
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "Ready status in room lobby"
+        },
+        "isHost": {
+          "type": "boolean",
+          "description": "Whether member is the room host"
+        },
+        "rosterId": {
+          "type": "string",
+          "enum": ["aura_jade", "aura_crimson", "aura_cobalt", "aura_amber"],
+          "description": "Selected lobby character"
+        },
+        "character": {
+          "type": "string",
+          "enum": ["eldreda", "soldier"],
+          "description": "3D network rig type"
+        },
+        "weaponId": {
+          "type": "string",
+          "description": "Selected lobby weapon ID",
+          "minLength": 0,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "authProof": {
+          "type": "string",
+          "description": "Salted password hash proof for private password-protected rooms",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{0,64}$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Join timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last loadout update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "roomId",
+        "playerId",
+        "name",
+        "ready",
+        "isHost",
+        "rosterId",
+        "character",
+        "weaponId",
+        "authProof",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Completed match summary record",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Match ID",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Source room ID",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomName": {
+          "type": "string",
+          "description": "Room display name",
+          "minLength": 1,
+          "maxLength": 28
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["islands_br", "friendly", "explore"],
+          "description": "Match mode"
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Match host UID",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "winnerName": {
+          "type": "string",
+          "description": "Champion display name",
+          "minLength": 1,
+          "maxLength": 18
+        },
+        "totalPlayers": {
+          "type": "number",
+          "description": "Total combatants in the match"
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Bounded participant UIDs in the match"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Completion timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "roomName",
+        "mode",
+        "hostUid",
+        "winnerName",
+        "totalPlayers",
+        "participantUids",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Non-PII player profiles for username locking, player ID lookup, and friend search"
+    },
+    "/users/{uid}/private/account": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Private PII document accessible only by the authenticated owner"
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ServerRoom" },
+      "description": "Active multiplayer Private and Public BR server rooms"
+    },
+    "/rooms/{roomId}/secrets/lock": {
+      "schema": { "$ref": "#/entities/RoomSecretLock" },
+      "description": "Write-only room password hash lock checked by Firestore rules on member join"
+    },
+    "/rooms/{roomId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/RoomMember" },
+      "description": "Joined players inside a server room with synced character and weapon loadouts"
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Completed match history records scoped to participants"
+    }
+  }
+}

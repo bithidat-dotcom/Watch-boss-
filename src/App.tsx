@@ -7,6 +7,29 @@ import { LobbyOverlay } from './components/LobbyOverlay';
 import { LOADING_SPLASH_BG, MatchLoadingScreen } from './components/MatchLoadingScreen';
 import { BattleRoyaleWorld, type BrHudSnapshot } from './game/brWorld';
 import {
+  auth,
+  onAuthStateChanged,
+  signInWithGooglePopup,
+  signOutFirebase,
+  type User,
+} from './firebase';
+import {
+  createFirebaseRoom,
+  ensureUserAccountAndProfile,
+  joinFirebaseRoom,
+  leaveFirebaseRoom,
+  lockProfileUsername,
+  recordFirebaseMatchEnd,
+  searchFirebaseProfiles,
+  startFirebaseMatch,
+  subscribeActiveRooms,
+  subscribeRoomSession,
+  toRoomFullSnapshot,
+  updateFirebaseMemberLoadout,
+  type FirebaseMemberDoc,
+  type FirebaseProfileDoc,
+} from './game/firebaseServer';
+import {
   MatchLifecycleController,
   type LoadingSnapshot,
 } from './game/matchLifecycle';
@@ -211,6 +234,20 @@ export function App() {
 
   const [lifecycle, setLifecycle] = useState<LoadingSnapshot>(INITIAL_LOADING);
   const [connected, setConnected] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseProfile, setFirebaseProfile] = useState<FirebaseProfileDoc | null>(null);
+  const [firebaseRooms, setFirebaseRooms] = useState<RoomSummary[]>([]);
+  const [firebaseRoomId, setFirebaseRoomId] = useState<string | null>(null);
+  const [firebaseRoomSnapshot, setFirebaseRoomSnapshot] = useState<RoomFullSnapshot | null>(null);
+  const firebaseMembersRef = useRef<FirebaseMemberDoc[]>([]);
+  const firebaseRoomIdRef = useRef<string | null>(null);
+  const firebaseRoomSnapRef = useRef<RoomFullSnapshot | null>(null);
+  const firebaseUserRef = useRef<User | null>(null);
+  const firebaseProfileRef = useRef<FirebaseProfileDoc | null>(null);
+  const lastWsSyncKeyRef = useRef<string>('');
+  const loadoutDebounceRef = useRef<number | null>(null);
+
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [currentRoom, setCurrentRoom] = useState<RoomFullSnapshot | null>(null);
   const [youId, setYouId] = useState<string | null>(null);
@@ -297,6 +334,119 @@ export function App() {
   useEffect(() => {
     sensRef.current = sensitivity;
   }, [sensitivity]);
+
+  useEffect(() => {
+    firebaseRoomIdRef.current = firebaseRoomId;
+  }, [firebaseRoomId]);
+
+  useEffect(() => {
+    firebaseRoomSnapRef.current = firebaseRoomSnapshot;
+  }, [firebaseRoomSnapshot]);
+
+  useEffect(() => {
+    firebaseUserRef.current = firebaseUser;
+  }, [firebaseUser]);
+
+  useEffect(() => {
+    firebaseProfileRef.current = firebaseProfile;
+  }, [firebaseProfile]);
+
+  // Firebase Auth readiness gate + Profile sync
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user || !user.emailVerified) {
+        setFirebaseProfile(null);
+        setFirebaseRooms([]);
+        setFirebaseRoomId(null);
+        setFirebaseRoomSnapshot(null);
+        return;
+      }
+      try {
+        let localName = '';
+        let localPid = '';
+        try {
+          localName = localStorage.getItem('wz_username') || '';
+          localPid = localStorage.getItem('wz_player_id') || '';
+        } catch {
+          // ignore
+        }
+        const prof = await ensureUserAccountAndProfile(user, localName, localPid);
+        setFirebaseProfile(prof);
+        setPlayerId(prof.playerId);
+        setSavedUsername(prof.username);
+        setUsernameLocked(prof.usernameLocked);
+        try {
+          localStorage.setItem('wz_player_id', prof.playerId);
+          if (prof.usernameLocked) localStorage.setItem('wz_username', prof.username);
+        } catch {
+          // ignore
+        }
+        netRef.current?.send({
+          type: 'register_profile',
+          playerId: prof.playerId,
+          username: prof.username,
+        });
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Could not load Firebase profile.');
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Firestore Live Active Server Rooms listener (gated by Auth readiness)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
+    const unsub = subscribeActiveRooms((list) => {
+      setFirebaseRooms(list);
+    });
+    return unsub;
+  }, [authReady, firebaseUser]);
+
+  // Firestore Joined Room Session listener (syncs friends, loadouts & start state)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified || !firebaseRoomId) {
+      setFirebaseRoomSnapshot(null);
+      firebaseMembersRef.current = [];
+      return;
+    }
+    const unsub = subscribeRoomSession(firebaseRoomId, (roomDoc, members) => {
+      firebaseMembersRef.current = members;
+      if (!roomDoc) {
+        setFirebaseRoomId(null);
+        setFirebaseRoomSnapshot(null);
+        return;
+      }
+      const snap = toRoomFullSnapshot(roomDoc, members);
+      setFirebaseRoomSnapshot(snap);
+
+      // Keep WebSocket room hydrated with matching Firestore room metadata & host
+      const isHost = roomDoc.hostUid === firebaseUser.uid;
+      const prof = firebaseProfileRef.current;
+      const syncKey = `${roomDoc.id}:${roomDoc.code}:${isHost}:${rosterIdRef.current}:${previewWeaponRef.current}`;
+      if (lastWsSyncKeyRef.current !== syncKey) {
+        lastWsSyncKeyRef.current = syncKey;
+        netRef.current?.send({
+          type: 'sync_firebase_room',
+          roomId: roomDoc.id,
+          code: roomDoc.code,
+          name: roomDoc.name,
+          serverType: roomDoc.serverType,
+          hasPassword: roomDoc.hasPassword,
+          mode: roomDoc.mode,
+          maxPlayers: roomDoc.maxPlayers,
+          isHost,
+          playerName: prof?.username || savedUsername || firebaseUser.displayName || 'Survivor',
+          playerId: prof?.playerId || undefined,
+          character: AURA_ROSTER_BY_ID[rosterIdRef.current].netCharacter,
+          rosterId: rosterIdRef.current,
+          weaponId: previewWeaponRef.current,
+        });
+      }
+    });
+    return unsub;
+  }, [authReady, firebaseUser, firebaseRoomId, savedUsername]);
 
   // Dynamic viewport & fullscreen tracking (fixes mobile browser bar clipping + orientation rotation)
   useEffect(() => {
@@ -545,11 +695,31 @@ export function App() {
         case 'loot_picked':
           worldRef.current?.onLootPicked(msg.lootId, msg.byId, msg.kind, msg.itemId, msg.level, msg.qty);
           break;
-        case 'match_ended':
+        case 'match_ended': {
           worldRef.current?.releasePointerLock();
           setEnded({ winnerId: msg.winnerId, winnerName: msg.winnerName, placements: msg.placements });
           lifecycleCtrl.enterMatchEnded();
+          const fbUser = firebaseUserRef.current;
+          const fbProf = firebaseProfileRef.current;
+          const fbRoomId = firebaseRoomIdRef.current;
+          const fbSnap = firebaseRoomSnapRef.current;
+          if (fbUser && fbProf && fbRoomId) {
+            const myStat = msg.placements.find((p) => p.id === youIdRef.current);
+            const isHost = firebaseMembersRef.current.some((m) => m.uid === fbUser.uid && m.isHost);
+            void recordFirebaseMatchEnd(fbRoomId, fbUser, fbProf, {
+              roomName: fbSnap?.name ?? 'Aura Server',
+              mode: fbSnap?.mode ?? 'islands_br',
+              isHost,
+              winnerName: msg.winnerName,
+              won: msg.winnerId === youIdRef.current,
+              kills: myStat?.kills ?? 0,
+              participantUids: firebaseMembersRef.current.map((m) => m.uid),
+            }).catch(() => {
+              // ignore duplicate end writes
+            });
+          }
           break;
+        }
       }
     });
 
@@ -703,13 +873,79 @@ export function App() {
     });
   }, []);
 
-  const handleRegisterProfile = useCallback((username: string) => {
+  const handleFirebaseSignIn = useCallback(async () => {
     setErrorMsg(null);
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Google Sign-In cancelled.');
+    }
+  }, []);
+
+  const handleFirebaseSignOut = useCallback(async () => {
+    const rid = firebaseRoomIdRef.current;
+    const u = firebaseUserRef.current;
+    if (rid && u) {
+      const next = firebaseMembersRef.current.find((m) => m.uid !== u.uid) ?? null;
+      await leaveFirebaseRoom(rid, u.uid, next).catch(() => {});
+    }
+    setFirebaseRoomId(null);
+    setFirebaseRoomSnapshot(null);
+    lastWsSyncKeyRef.current = '';
+    await signOutFirebase();
+  }, []);
+
+  const handleRegisterProfile = useCallback(async (username: string) => {
+    setErrorMsg(null);
+    const fbUser = firebaseUserRef.current;
+    if (fbUser && fbUser.emailVerified) {
+      try {
+        const clean = await lockProfileUsername(fbUser, username);
+        setSavedUsername(clean);
+        setUsernameLocked(true);
+        setFirebaseProfile((p) => (p ? { ...p, username: clean, usernameLower: clean.toLowerCase(), usernameLocked: true } : p));
+        try {
+          localStorage.setItem('wz_username', clean);
+        } catch {
+          // ignore
+        }
+        netRef.current?.send({ type: 'register_profile', playerId: playerId || undefined, username: clean });
+        return;
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to save username.');
+        return;
+      }
+    }
     netRef.current?.send({ type: 'register_profile', playerId: playerId || undefined, username });
   }, [playerId]);
 
-  const handleSearchPlayers = useCallback((query: string) => {
+  const handleSearchPlayers = useCallback(async (query: string) => {
+    if (firebaseUserRef.current?.emailVerified) {
+      try {
+        const results = await searchFirebaseProfiles(query);
+        setSearchResults(results);
+        return;
+      } catch {
+        // fallback to WS search
+      }
+    }
     netRef.current?.send({ type: 'search_player', query });
+  }, []);
+
+  const scheduleFirebaseLoadoutSync = useCallback((nextRoster: AuraRosterId, nextWeapon: string) => {
+    const rid = firebaseRoomIdRef.current;
+    const u = firebaseUserRef.current;
+    if (!rid || !u) return;
+    if (loadoutDebounceRef.current !== null) {
+      window.clearTimeout(loadoutDebounceRef.current);
+    }
+    loadoutDebounceRef.current = window.setTimeout(() => {
+      loadoutDebounceRef.current = null;
+      void updateFirebaseMemberLoadout(rid, u.uid, {
+        rosterId: nextRoster,
+        weaponId: nextWeapon,
+      }).catch(() => {});
+    }, 1000);
   }, []);
 
   const handleSelectRoster = useCallback((id: AuraRosterId) => {
@@ -719,13 +955,15 @@ export function App() {
     setPreviewWeaponId(nextW);
     worldRef.current?.setRosterCharacter(id, nextW);
     netRef.current?.send({ type: 'update_lobby_loadout', rosterId: id, weaponId: nextW });
-  }, []);
+    scheduleFirebaseLoadoutSync(id, nextW);
+  }, [scheduleFirebaseLoadoutSync]);
 
   const handlePreviewWeaponChange = useCallback((weaponId: string) => {
     setPreviewWeaponId(weaponId);
     worldRef.current?.setRosterCharacter(rosterIdRef.current, weaponId);
     netRef.current?.send({ type: 'update_lobby_loadout', rosterId: rosterIdRef.current, weaponId });
-  }, []);
+    scheduleFirebaseLoadoutSync(rosterIdRef.current, weaponId);
+  }, [scheduleFirebaseLoadoutSync]);
 
   const handleGraphicsChange = useCallback((q: GraphicsQuality) => {
     setGraphicsQuality(q);
@@ -770,7 +1008,7 @@ export function App() {
     }
   }, []);
 
-  const handleCreateRoom = useCallback((opts: {
+  const handleCreateRoom = useCallback(async (opts: {
     name: string;
     playerName: string;
     maxPlayers: number;
@@ -782,13 +1020,81 @@ export function App() {
     weaponId: string;
   }) => {
     setErrorMsg(null);
-    netRef.current?.send({ type: 'create_room', playerId: playerId || undefined, ...opts });
+    let fbUser = firebaseUserRef.current;
+    let fbProf = firebaseProfileRef.current;
+    if (!fbUser || !fbUser.emailVerified) {
+      try {
+        fbUser = await signInWithGooglePopup();
+        fbProf = await ensureUserAccountAndProfile(fbUser, opts.playerName, playerId);
+        setFirebaseUser(fbUser);
+        setFirebaseProfile(fbProf);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Sign in with Google to host a Firebase Cloud Server.');
+        return;
+      }
+    }
+    if (!fbProf) {
+      fbProf = await ensureUserAccountAndProfile(fbUser, opts.playerName, playerId);
+      setFirebaseProfile(fbProf);
+    }
+
+    try {
+      const prevRid = firebaseRoomIdRef.current;
+      if (prevRid) {
+        const next = firebaseMembersRef.current.find((m) => m.uid !== fbUser.uid) ?? null;
+        await leaveFirebaseRoom(prevRid, fbUser.uid, next).catch(() => {});
+      }
+      const created = await createFirebaseRoom(fbUser, fbProf, opts);
+      lastWsSyncKeyRef.current = '';
+      setFirebaseRoomId(created.roomId);
+      netRef.current?.send({
+        type: 'sync_firebase_room',
+        roomId: created.roomId,
+        code: created.code,
+        name: created.name,
+        serverType: created.serverType,
+        hasPassword: created.hasPassword,
+        mode: created.mode,
+        maxPlayers: created.maxPlayers,
+        isHost: true,
+        playerName: opts.playerName,
+        playerId: fbProf.playerId,
+        character: opts.character,
+        rosterId: opts.rosterId,
+        weaponId: opts.weaponId,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create Firebase server.');
+    }
   }, [playerId]);
 
   const handleHostStartMatch = useCallback((mode: MapMode) => {
     const net = netRef.current;
     const lifecycleCtrl = lifecycleRef.current;
     if (!net || !lifecycleCtrl) return;
+
+    const rid = firebaseRoomIdRef.current;
+    const u = firebaseUserRef.current;
+    const prof = firebaseProfileRef.current;
+    if (rid && u && firebaseRoomSnapshot) {
+      void startFirebaseMatch(rid).catch(() => {});
+      net.send({
+        type: 'sync_firebase_room',
+        roomId: rid,
+        code: firebaseRoomSnapshot.code,
+        name: firebaseRoomSnapshot.name,
+        serverType: firebaseRoomSnapshot.serverType,
+        hasPassword: firebaseRoomSnapshot.hasPassword,
+        mode: firebaseRoomSnapshot.mode,
+        maxPlayers: firebaseRoomSnapshot.maxPlayers,
+        isHost: true,
+        playerName: prof?.username || savedUsername || 'Survivor',
+        playerId: prof?.playerId || undefined,
+        character: AURA_ROSTER_BY_ID[rosterIdRef.current].netCharacter,
+        rosterId: rosterIdRef.current,
+        weaponId: previewWeaponRef.current,
+      });
+    }
 
     lastLaunchParamsRef.current = { kind: 'host', mode };
     if (payloadTimeoutRef.current !== null) {
@@ -808,9 +1114,18 @@ export function App() {
 
     net.send({ type: 'start_match' });
     void runMatchLoadFlow(mode, payloadPromise);
-  }, [runMatchLoadFlow]);
+  }, [firebaseRoomSnapshot, runMatchLoadFlow, savedUsername]);
 
   const handleCancelLoad = useCallback(() => {
+    const rid = firebaseRoomIdRef.current;
+    const u = firebaseUserRef.current;
+    if (rid && u) {
+      const next = firebaseMembersRef.current.find((m) => m.uid !== u.uid) ?? null;
+      void leaveFirebaseRoom(rid, u.uid, next).catch(() => {});
+      setFirebaseRoomId(null);
+      setFirebaseRoomSnapshot(null);
+    }
+    lastWsSyncKeyRef.current = '';
     netRef.current?.send({ type: 'leave_room' });
     setCurrentRoom(null);
     setEnded(null);
@@ -830,30 +1145,85 @@ export function App() {
     handleHostStartMatch(params.mode);
   }, [handleCancelLoad, handleHostStartMatch]);
 
-  const handleJoinRoom = useCallback((
+  const handleJoinRoom = useCallback(async (
     roomIdOrCode: string,
     playerName: string,
     character: 'eldreda' | 'soldier',
     password?: string,
   ) => {
     setErrorMsg(null);
-    netRef.current?.send({
-      type: 'join_room',
-      roomIdOrCode,
-      playerName,
-      playerId: playerId || undefined,
-      password,
-      character,
-      rosterId: rosterIdRef.current,
-      weaponId: previewWeaponRef.current,
-    });
+    let fbUser = firebaseUserRef.current;
+    let fbProf = firebaseProfileRef.current;
+    if (!fbUser || !fbUser.emailVerified) {
+      try {
+        fbUser = await signInWithGooglePopup();
+        fbProf = await ensureUserAccountAndProfile(fbUser, playerName, playerId);
+        setFirebaseUser(fbUser);
+        setFirebaseProfile(fbProf);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Sign in with Google to join a Firebase Cloud Server.');
+        return;
+      }
+    }
+    if (!fbProf) {
+      fbProf = await ensureUserAccountAndProfile(fbUser, playerName, playerId);
+      setFirebaseProfile(fbProf);
+    }
+
+    try {
+      const prevRid = firebaseRoomIdRef.current;
+      if (prevRid && prevRid !== roomIdOrCode) {
+        const next = firebaseMembersRef.current.find((m) => m.uid !== fbUser.uid) ?? null;
+        await leaveFirebaseRoom(prevRid, fbUser.uid, next).catch(() => {});
+      }
+      const joined = await joinFirebaseRoom(fbUser, fbProf, roomIdOrCode, {
+        playerName,
+        password,
+        rosterId: rosterIdRef.current,
+        weaponId: previewWeaponRef.current,
+      });
+      lastWsSyncKeyRef.current = '';
+      setFirebaseRoomId(joined.id);
+      netRef.current?.send({
+        type: 'sync_firebase_room',
+        roomId: joined.id,
+        code: joined.code,
+        name: joined.name,
+        serverType: joined.serverType,
+        hasPassword: joined.hasPassword,
+        mode: joined.mode,
+        maxPlayers: joined.maxPlayers,
+        isHost: joined.hostUid === fbUser.uid,
+        playerName,
+        playerId: fbProf.playerId,
+        character,
+        rosterId: rosterIdRef.current,
+        weaponId: previewWeaponRef.current,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to join Firebase server.');
+    }
   }, [playerId]);
 
   const handleSetReady = useCallback((ready: boolean) => {
     netRef.current?.send({ type: 'set_ready', ready });
+    const rid = firebaseRoomIdRef.current;
+    const u = firebaseUserRef.current;
+    if (rid && u) {
+      void updateFirebaseMemberLoadout(rid, u.uid, { ready }).catch(() => {});
+    }
   }, []);
 
   const handleLeaveRoom = useCallback(() => {
+    const rid = firebaseRoomIdRef.current;
+    const u = firebaseUserRef.current;
+    if (rid && u) {
+      const next = firebaseMembersRef.current.find((m) => m.uid !== u.uid) ?? null;
+      void leaveFirebaseRoom(rid, u.uid, next).catch(() => {});
+      setFirebaseRoomId(null);
+      setFirebaseRoomSnapshot(null);
+    }
+    lastWsSyncKeyRef.current = '';
     netRef.current?.send({ type: 'leave_room' });
     setCurrentRoom(null);
     setEnded(null);
@@ -946,9 +1316,13 @@ export function App() {
           >
             <LobbyOverlay
               connected={connected}
-              rooms={rooms}
-              currentRoom={currentRoom}
-              youId={youId}
+              firebaseSignedIn={Boolean(firebaseUser && firebaseUser.emailVerified)}
+              firebaseEmail={firebaseUser?.email ?? null}
+              onFirebaseSignIn={handleFirebaseSignIn}
+              onFirebaseSignOut={handleFirebaseSignOut}
+              rooms={firebaseUser?.emailVerified ? firebaseRooms : rooms}
+              currentRoom={firebaseUser?.emailVerified ? firebaseRoomSnapshot : currentRoom}
+              youId={firebaseUser?.emailVerified ? firebaseUser.uid : youId}
               playerId={playerId}
               savedUsername={savedUsername}
               usernameLocked={usernameLocked}
@@ -1101,7 +1475,25 @@ export function App() {
                 {currentRoom?.hostId === youId && (
                   <button
                     type="button"
-                    onClick={() => netRef.current?.send({ type: 'restart_room' })}
+                    onClick={() => {
+                      const snap = firebaseRoomSnapRef.current;
+                      if (snap && firebaseUserRef.current?.emailVerified) {
+                        setEnded(null);
+                        lifecycleRef.current?.returnToLobby();
+                        void handleCreateRoom({
+                          name: snap.name,
+                          playerName: savedUsername || 'Survivor',
+                          maxPlayers: snap.maxPlayers,
+                          serverType: snap.serverType,
+                          mode: snap.mode,
+                          character: AURA_ROSTER_BY_ID[rosterIdRef.current].netCharacter,
+                          rosterId: rosterIdRef.current,
+                          weaponId: previewWeaponRef.current,
+                        });
+                      } else {
+                        netRef.current?.send({ type: 'restart_room' });
+                      }
+                    }}
                     className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-sm game-btn"
                   >
                     <RotateCcw className="w-4 h-4" /> Play Again

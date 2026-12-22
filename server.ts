@@ -810,6 +810,119 @@ function handleMessage(client: ConnectedClient, raw: string): void {
       return;
     }
 
+    case 'sync_firebase_room': {
+      const cleanRoomId = sanitizeText(msg.roomId, '', 64).replace(/[^a-zA-Z0-9_-]/g, '');
+      const cleanCode = sanitizeText(msg.code, '', 10).toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!cleanRoomId || !cleanCode) return;
+
+      const rec = upsertProfile(client, msg.playerId, msg.playerName);
+      const rosterId = validateRosterId(msg.rosterId);
+      const character = AURA_ROSTER_BY_ID[rosterId].netCharacter;
+      const weaponId =
+        typeof msg.weaponId === 'string' && WEAPON_BY_ID[msg.weaponId]
+          ? msg.weaponId
+          : AURA_ROSTER_BY_ID[rosterId].defaultWeaponId ?? '';
+
+      let room = rooms.get(cleanRoomId) ?? Array.from(rooms.values()).find((r) => r.code === cleanCode);
+      if (client.roomId === room?.id && room) {
+        const existingPm = room.players.get(client.id);
+        if (existingPm) {
+          existingPm.rosterId = rosterId;
+          existingPm.character = character;
+          existingPm.weaponId = weaponId;
+          if (msg.isHost) {
+            for (const other of room.players.values()) other.isHost = false;
+            existingPm.isHost = true;
+            room.hostId = client.id;
+          }
+          broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) });
+        }
+        return;
+      }
+
+      removeClientFromRoom(client);
+      if (!room) {
+        const serverType: ServerType = msg.serverType === 'private' ? 'private' : 'public';
+        const roomName = sanitizeText(msg.name, serverType === 'private' ? 'Private Room' : 'Public BR Server', 28);
+        const mode: MapMode = msg.mode === 'friendly' ? 'friendly' : msg.mode === 'explore' ? 'explore' : 'islands_br';
+        const maxAllowed = serverType === 'public' ? 100 : 16;
+        const maxPlayers = Math.round(clampNum(msg.maxPlayers, 2, maxAllowed, serverType === 'public' ? 50 : 8));
+        room = {
+          id: cleanRoomId,
+          code: cleanCode,
+          name: roomName,
+          hostId: client.id,
+          serverType,
+          password: '',
+          mode,
+          maxPlayers,
+          phase: 'lobby',
+          createdAt: Date.now(),
+          startedAt: 0,
+          players: new Map(),
+          entities: new Map(),
+          loot: new Map(),
+          vehicles: new Map(),
+          zone: createInitialZone(mode),
+          zonePhaseIdx: 0,
+          zoneShrinkStartRadius: 590,
+          zoneShrinkStartX: 0,
+          zoneShrinkStartZ: 0,
+          winnerId: null,
+          winnerName: null,
+          killSeq: 0,
+          deathOrder: [],
+        };
+        rooms.set(room.id, room);
+      }
+
+      if (msg.isHost) {
+        for (const other of room.players.values()) other.isHost = false;
+        room.hostId = client.id;
+      }
+
+      room.players.set(client.id, {
+        id: client.id,
+        playerId: rec.playerId,
+        name: rec.username,
+        ready: true,
+        isHost: room.hostId === client.id || Boolean(msg.isHost),
+        character,
+        rosterId,
+        weaponId,
+        kills: 0,
+        alive: true,
+      });
+      client.roomId = room.id;
+      syncProfileRoom(client);
+      sendTo(client.ws, { type: 'room_joined', room: serializeRoom(room), youId: client.id });
+      broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) }, client.id);
+
+      if (room.phase === 'playing') {
+        const sp = getSafeSpawnPoint(room, room.players.size);
+        room.entities.set(client.id, {
+          id: client.id,
+          playerId: rec.playerId,
+          name: rec.username,
+          isBot: false,
+          character,
+          x: sp.x, y: sp.y, z: sp.z, yaw: 0, pitch: 0, vx: 0, vz: 0,
+          stance: 'stand', anim: 'gun_hold', weaponId: weaponId || 'm416', firing: false, reloading: false,
+          hp: 100, maxHp: 100, boost: 0, vestLv: 1, vestDur: 200, helmetLv: 1, helmetDur: 90,
+          alive: true, kills: 0, damageDealt: 0, vehicleId: null,
+        });
+        sendTo(client.ws, {
+          type: 'match_started',
+          room: serializeRoom(room),
+          entities: Array.from(room.entities.values()),
+          loot: Array.from(room.loot.values()),
+          vehicles: Array.from(room.vehicles.values()),
+        });
+      }
+      broadcastRoomList();
+      return;
+    }
+
     case 'update_lobby_loadout': {
       if (!client.roomId) return;
       const room = rooms.get(client.roomId);

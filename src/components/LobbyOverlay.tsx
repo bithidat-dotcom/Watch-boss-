@@ -43,6 +43,10 @@ import { AuraCharacterSprite } from './AuraCharacterSprite';
 
 interface LobbyOverlayProps {
   connected: boolean;
+  firebaseSignedIn?: boolean;
+  firebaseEmail?: string | null;
+  onFirebaseSignIn?: () => void;
+  onFirebaseSignOut?: () => void;
   rooms: RoomSummary[];
   currentRoom: RoomFullSnapshot | null;
   youId: string | null;
@@ -180,6 +184,10 @@ function StatBar({
  */
 export function LobbyOverlay({
   connected,
+  firebaseSignedIn = false,
+  firebaseEmail = null,
+  onFirebaseSignIn,
+  onFirebaseSignOut,
   rooms,
   currentRoom,
   youId,
@@ -417,6 +425,32 @@ export function LobbyOverlay({
       {/* ==================== MAIN OPEN LOBBY (FIXED 1280x720) ==================== */}
       {activeView === 'main' && (
         <>
+          {/* Top-Left Firebase Cloud Account & Server Status */}
+          <div className="absolute top-[16px] left-[24px] z-20 flex items-center gap-2">
+            {firebaseSignedIn ? (
+              <div className="flex items-center gap-2 bg-black/62 backdrop-blur-md border border-lime-400/45 px-3 py-1.5 shadow-lg">
+                <span className="w-2 h-2 bg-lime-400 shrink-0" />
+                <span className="text-[11px] font-bold text-white max-w-[160px] truncate">
+                  {savedUsername || firebaseEmail || 'Firebase Cloud'}
+                </span>
+                {playerId && (
+                  <span className="text-[10px] font-mono text-lime-400">{playerId}</span>
+                )}
+              </div>
+            ) : (
+              onFirebaseSignIn && (
+                <button
+                  type="button"
+                  onClick={() => fireClick('fb_signin_top', onFirebaseSignIn)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 border border-white/30 text-[11px] font-bold text-white shadow-lg game-btn"
+                >
+                  <Globe className="w-3.5 h-3.5 text-lime-300" />
+                  <span>Sign in Google (Cloud Server)</span>
+                </button>
+              )
+            )}
+          </div>
+
           {/* Top-Right Utility Strip (removed Rooms pill; added Settings button in right corner) */}
           <header className="absolute top-[16px] right-[24px] z-20 flex items-center gap-[10px]">
             {onToggleFullscreen && (
@@ -459,7 +493,7 @@ export function LobbyOverlay({
             </button>
 
             <span className="px-2.5 py-1.5 bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-medium text-zinc-200 whitespace-nowrap">
-              {connected ? 'Online' : 'Syncing'}
+              {firebaseSignedIn ? 'Cloud Ready' : connected ? 'Online' : 'Syncing'}
             </span>
 
             <button
@@ -1117,6 +1151,44 @@ export function LobbyOverlay({
                 {serverNotice}
               </div>
             )}
+
+            {/* Firebase Cloud Server Connection Bar */}
+            <div className="flex items-center justify-between gap-3 bg-white/6 border border-white/15 px-3 py-2 text-xs">
+              {firebaseSignedIn ? (
+                <>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 bg-lime-400 shrink-0" />
+                    <span className="text-zinc-200 truncate">
+                      Firebase Server Active · <strong className="text-white">{firebaseEmail || savedUsername}</strong>
+                    </span>
+                  </div>
+                  {onFirebaseSignOut && (
+                    <button
+                      type="button"
+                      onClick={() => fireClick('fb_signout', onFirebaseSignOut)}
+                      className="px-2.5 py-1 bg-white/10 hover:bg-red-600/80 text-white text-[11px] font-semibold game-btn shrink-0"
+                    >
+                      Sign Out
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="text-amber-200 text-[11px]">
+                    Sign in with Google to save your profile and host/join Firebase Cloud Servers.
+                  </span>
+                  {onFirebaseSignIn && (
+                    <button
+                      type="button"
+                      onClick={() => fireClick('fb_signin_modal', onFirebaseSignIn)}
+                      className="px-3 py-1 bg-lime-500 hover:bg-lime-400 text-zinc-950 text-[11px] font-bold game-btn shrink-0"
+                    >
+                      Sign in Google
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
 
             {/* Player Profile & Find Friend */}
             <div className="grid grid-cols-2 gap-4">
