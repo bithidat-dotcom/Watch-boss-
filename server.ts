@@ -1,0 +1,1351 @@
+import crypto from 'crypto';
+import express from 'express';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocket, WebSocketServer } from 'ws';
+import type {
+  ClientMsg,
+  KillFeedEntry,
+  LootNetState,
+  MapMode,
+  MatchPhase,
+  PlayerNetState,
+  PlayerProfileSummary,
+  RoomFullSnapshot,
+  RoomPlayerMeta,
+  RoomSummary,
+  ServerMsg,
+  VehicleKind,
+  VehicleNetState,
+  ZoneState,
+} from './src/game/netTypes';
+import { CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, HOUSE_SITES, WORLD_RADIUS, groundHeightAt, surfaceHeightAt } from './src/game/terrain';
+import {
+  AMMO_TYPES,
+  HEAL_ITEMS,
+  HELMET_ARMORS,
+  VEST_ARMORS,
+  WEAPONS,
+  WEAPON_BY_ID,
+  applyArmorDamage,
+  computeRangeScaledDamage,
+} from './src/game/weapons';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+interface ConnectedClient {
+  id: string;
+  playerId: string;
+  ws: WebSocket;
+  roomId: string | null;
+  playerName: string;
+  lastShotAt: number;
+  lastStateAt: number;
+}
+
+interface ProfileRecord {
+  playerId: string;
+  username: string;
+  clientId: string | null;
+  roomCode: string | null;
+  roomName: string | null;
+  lastSeen: number;
+}
+
+interface BotMemory {
+  goalX: number;
+  goalZ: number;
+  strafePhase: number;
+  fireCooldown: number;
+  retargetAt: number;
+}
+
+interface RoomInternal {
+  id: string;
+  code: string;
+  name: string;
+  hostId: string;
+  mode: MapMode;
+  maxPlayers: number;
+  botsCount: number;
+  phase: MatchPhase;
+  createdAt: number;
+  startedAt: number;
+  players: Map<string, RoomPlayerMeta>;
+  entities: Map<string, PlayerNetState>;
+  botMem: Map<string, BotMemory>;
+  loot: Map<string, LootNetState>;
+  vehicles: Map<string, VehicleNetState>;
+  zone: ZoneState;
+  zonePhaseIdx: number;
+  zoneShrinkStartRadius: number;
+  zoneShrinkStartX: number;
+  zoneShrinkStartZ: number;
+  winnerId: string | null;
+  winnerName: string | null;
+  killSeq: number;
+  deathOrder: string[];
+}
+
+const ZONE_PHASES = [
+  { waitSec: 40, shrinkSec: 34, radius: 410, dps: 2 },
+  { waitSec: 30, shrinkSec: 28, radius: 265, dps: 5 },
+  { waitSec: 24, shrinkSec: 22, radius: 145, dps: 9 },
+  { waitSec: 20, shrinkSec: 18, radius: 68, dps: 14 },
+  { waitSec: 14, shrinkSec: 16, radius: 24, dps: 20 },
+  { waitSec: 10, shrinkSec: 14, radius: 0, dps: 28 },
+];
+
+const BOT_NAMES = [
+  'Viper-07', 'Ghost_K9', 'Frostbite', 'NovaStrike', 'IronWolf', 'Echo_418',
+  'Kestrel', 'Atlas_BR', 'ZeroCool', 'Sable', 'Cinder', 'Riptide',
+  'Tarmac', 'Nomad_X', 'HawkEye', 'Obsidian',
+];
+
+function sanitizeText(raw: unknown, fallback: string, maxLen: number): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[<>"'`\x00-\x1f]/g, '').trim().slice(0, maxLen);
+  return cleaned.length >= 1 ? cleaned : fallback;
+}
+
+function clampNum(v: unknown, min: number, max: number, fallback = 0): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function makeRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) out += chars[crypto.randomInt(chars.length)];
+  return out;
+}
+
+function makePlayerId(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = 'WZ-';
+  for (let i = 0; i < 6; i++) out += chars[crypto.randomInt(chars.length)];
+  return out;
+}
+
+function createInitialZone(mode: MapMode): ZoneState {
+  const enabled = mode === 'islands_br';
+  const startR = 590;
+  return {
+    enabled,
+    phase: 1,
+    centerX: 0,
+    centerZ: 0,
+    currentRadius: enabled ? startR : WORLD_RADIUS,
+    targetCenterX: enabled ? (Math.random() - 0.5) * 160 : 0,
+    targetCenterZ: enabled ? (Math.random() - 0.5) * 160 : 0,
+    targetRadius: enabled ? ZONE_PHASES[0].radius : WORLD_RADIUS,
+    timeRemainingSec: enabled ? ZONE_PHASES[0].waitSec : 999,
+    shrinking: false,
+    damagePerSec: enabled ? ZONE_PHASES[0].dps : 0,
+  };
+}
+
+function spawnLootForRoom(room: RoomInternal): void {
+  room.loot.clear();
+  let seq = 1;
+  const addLoot = (l: Omit<LootNetState, 'id' | 'y' | 'picked'>) => {
+    const id = `l_${seq++}`;
+    const y = surfaceHeightAt(l.x, l.z);
+    if (y < 0.25) return;
+    room.loot.set(id, { ...l, id, y, picked: false });
+  };
+
+  // Spawn loot neatly outside house pads and around every compound
+  for (const hs of HOUSE_SITES) {
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + Math.random() * 0.4;
+      const dist = 8.5 + Math.random() * 7;
+      const x = hs.x + Math.cos(a) * dist;
+      const z = hs.z + Math.sin(a) * dist;
+      const roll = Math.random();
+      if (roll < 0.44) {
+        const w = WEAPONS[crypto.randomInt(WEAPONS.length)];
+        addLoot({ kind: 'weapon', itemId: w.id, qty: 1, x, z });
+        if (w.ammoType !== 'none') {
+          addLoot({ kind: 'ammo', itemId: w.ammoType, qty: Math.max(30, w.magSize * 2), x: x + 1.2, z: z + 0.9 });
+        }
+      } else if (roll < 0.64) {
+        const ammo = AMMO_TYPES[crypto.randomInt(AMMO_TYPES.length)];
+        addLoot({ kind: 'ammo', itemId: ammo, qty: ammo === 'Heavy Belt' ? 100 : 50, x, z });
+      } else if (roll < 0.76) {
+        const lv = (Math.random() < 0.45 ? 1 : Math.random() < 0.75 ? 2 : 3) as 1 | 2 | 3;
+        addLoot({ kind: 'vest', itemId: 'vest', level: lv, qty: 1, x, z });
+      } else if (roll < 0.88) {
+        const lv = (Math.random() < 0.45 ? 1 : Math.random() < 0.75 ? 2 : 3) as 1 | 2 | 3;
+        addLoot({ kind: 'helmet', itemId: 'helmet', level: lv, qty: 1, x, z });
+      } else {
+        const hKey = (Math.random() < 0.48 ? 'bandage' : Math.random() < 0.74 ? 'energy_drink' : 'medkit') as keyof typeof HEAL_ITEMS;
+        addLoot({ kind: 'heal', itemId: hKey, qty: hKey === 'bandage' ? 3 : 1, x, z });
+      }
+    }
+  }
+  // Also spawn gear & new PP-19 SMGs at every Camp Tent site!
+  for (const ts of CAMP_TENT_SITES) {
+    const pickId = Math.random() < 0.34 ? 'pp19_vityaz' : Math.random() < 0.65 ? 'pp19_bizon' : Math.random() < 0.85 ? 'ak47_scoped' : WEAPONS[crypto.randomInt(WEAPONS.length)].id;
+    const x = ts.x + Math.cos(ts.rotY) * 2.8;
+    const z = ts.z + Math.sin(ts.rotY) * 2.8;
+    addLoot({ kind: 'weapon', itemId: pickId, qty: 1, x, z });
+    addLoot({ kind: 'ammo', itemId: pickId === 'ak47_scoped' ? '7.62mm' : '9mm', qty: 60, x: x + 0.9, z: z + 0.7 });
+  }
+  // High-tier loot (AK-47 Scoped & VSS Vintorez) around Ironhaven Concrete Buildings!
+  for (const cb of CONCRETE_BUILDING_SITES) {
+    for (let i = 0; i < 4; i++) {
+      const a = cb.rotY + (i / 4) * Math.PI * 2;
+      const dist = 10.5 + Math.random() * 4.5;
+      const x = cb.x + Math.cos(a) * dist;
+      const z = cb.z + Math.sin(a) * dist;
+      if (i === 0) {
+        const wId = Math.random() < 0.5 ? 'ak47_scoped' : 'vss_vintorez';
+        addLoot({ kind: 'weapon', itemId: wId, qty: 1, x, z });
+        addLoot({ kind: 'ammo', itemId: wId === 'ak47_scoped' ? '7.62mm' : '9mm', qty: 60, x: x + 1.0, z: z + 0.8 });
+      } else if (i === 1) {
+        addLoot({ kind: 'vest', itemId: 'vest', level: Math.random() < 0.45 ? 3 : 2, qty: 1, x, z });
+      } else if (i === 2) {
+        addLoot({ kind: 'helmet', itemId: 'helmet', level: Math.random() < 0.45 ? 3 : 2, qty: 1, x, z });
+      } else {
+        addLoot({ kind: 'heal', itemId: Math.random() < 0.5 ? 'medkit' : 'energy_drink', qty: 1, x, z });
+      }
+    }
+  }
+}
+
+function spawnVehiclesForRoom(room: RoomInternal): void {
+  room.vehicles.clear();
+  const spots: Array<[number, number, number, VehicleKind, number]> = [
+    // Showcase the 3 new real 3D vehicles right near spawn clearing & main road!
+    [-12, 60, 0.25, 'vaz_2101', 0xc2410c],
+    [16, 62, -0.35, 'ford_transit', 0xe2e8f0],
+    [28, 72, 1.15, 'ural_4320', 0x3b4d3e],
+    // Mainland Ring Road
+    [-78, 86, 0.0, 'buggy', 0xd97706],
+    [48, 88, 0.1, 'vaz_2101', 0x0f766e],
+    [122, 26, 1.3, 'ford_transit', 0x334155],
+    [110, -44, 1.5, 'suv', 0x3b4d3e],
+    [-12, -138, 0.05, 'ural_4320', 0x3b4d3e],
+    [-106, -34, 1.4, 'pickup', 0xc2b280],
+    [-98, 46, 1.1, 'coupe', 0xb91c1c],
+    // North Ice Mountain Island
+    [-10, -288, 0.15, 'ural_4320', 0x3b4d3e],
+    [14, -310, 1.2, 'ford_transit', 0xf1f5f9],
+    // East Arid Tank Depot
+    [304, 14, 1.55, 'vaz_2101', 0xd97706],
+    [346, -18, 0.1, 'ural_4320', 0x3b4d3e],
+    // South-West Coral Atoll
+    [-254, 232, 0.8, 'buggy', 0xf59e0b],
+    [-278, 258, -0.5, 'vaz_2101', 0x2563eb],
+    // 5th Island: NW Emerald Camp Island
+    [-276, -238, 0.4, 'ural_4320', 0x3b4d3e],
+    [-312, -258, -0.9, 'ford_transit', 0x475569],
+    [-330, -276, 1.6, 'vaz_2101', 0xb91c1c],
+    // NEW 6th Island: NE Ironhaven Concrete District
+    [292, -242, 0.65, 'ford_transit', 0x64748b],
+    [336, -276, -0.75, 'vaz_2101', 0xdc2626],
+    [358, -298, 1.25, 'ural_4320', 0x3b4d3e],
+  ];
+  spots.forEach(([x, z, yaw, kind, color], i) => {
+    const id = `v_${i + 1}`;
+    const y = surfaceHeightAt(x, z);
+    const maxHp = kind === 'ural_4320' ? 680 : kind === 'ford_transit' || kind === 'suv' || kind === 'pickup' ? 460 : 320;
+    room.vehicles.set(id, {
+      id,
+      kind,
+      x,
+      y,
+      z,
+      yaw,
+      speed: 0,
+      hp: maxHp,
+      maxHp,
+      driverId: null,
+      color,
+    });
+  });
+}
+
+function getSafeSpawnPoint(room: RoomInternal, idx: number, isFirstPlayer = false): { x: number; y: number; z: number } {
+  if (isFirstPlayer) {
+    return { x: 0, y: surfaceHeightAt(0, 68), z: 68 };
+  }
+  const nearPlayers = room.mode === 'explore' ? 35 : 55;
+  for (let tries = 0; tries < 24; tries++) {
+    const angle = (idx / Math.max(1, room.players.size + room.botsCount)) * Math.PI * 2 + tries * 0.45;
+    const dist = 16 + Math.random() * nearPlayers;
+    const x = Math.cos(angle) * dist;
+    const z = 42 + Math.sin(angle) * dist;
+    const h = surfaceHeightAt(x, z);
+    if (h >= 1.2 && h < 14) return { x, y: h, z };
+  }
+  return { x: 18 + idx * 4, y: surfaceHeightAt(18 + idx * 4, 62), z: 62 };
+}
+
+function serializeRoom(room: RoomInternal): RoomFullSnapshot {
+  let aliveCount = 0;
+  for (const e of room.entities.values()) if (e.alive) aliveCount++;
+  return {
+    id: room.id,
+    code: room.code,
+    name: room.name,
+    phase: room.phase,
+    mode: room.mode,
+    maxPlayers: room.maxPlayers,
+    botsCount: room.botsCount,
+    hostId: room.hostId,
+    players: Array.from(room.players.values()),
+    winnerId: room.winnerId,
+    winnerName: room.winnerName,
+    zone: { ...room.zone },
+    aliveCount: room.phase === 'lobby' ? room.players.size + room.botsCount : aliveCount,
+    totalCombatants: room.phase === 'lobby' ? room.players.size + room.botsCount : room.entities.size,
+  };
+}
+
+const clients = new Map<string, ConnectedClient>();
+const rooms = new Map<string, RoomInternal>();
+const profileDirectory = new Map<string, ProfileRecord>(); // keyed by playerId
+
+function upsertProfile(client: ConnectedClient, requestedPlayerId: unknown, requestedName: unknown): ProfileRecord {
+  const cleanName = sanitizeText(requestedName, 'Survivor', 18);
+  let pid = typeof requestedPlayerId === 'string' && /^WZ-[A-Z0-9]{4,8}$/.test(requestedPlayerId.trim().toUpperCase())
+    ? requestedPlayerId.trim().toUpperCase()
+    : client.playerId || makePlayerId();
+
+  let rec = profileDirectory.get(pid);
+  if (rec) {
+    // Username stays locked 1-time once registered for this Player ID
+    rec.clientId = client.id;
+    rec.lastSeen = Date.now();
+  } else {
+    // Ensure unique username if another player already claimed it
+    const taken = Array.from(profileDirectory.values()).find(
+      (p) => p.username.toLowerCase() === cleanName.toLowerCase(),
+    );
+    const finalName = taken ? `${cleanName}_${pid.slice(-2)}` : cleanName;
+    rec = {
+      playerId: pid,
+      username: finalName,
+      clientId: client.id,
+      roomCode: null,
+      roomName: null,
+      lastSeen: Date.now(),
+    };
+    profileDirectory.set(pid, rec);
+  }
+  client.playerId = rec.playerId;
+  client.playerName = rec.username;
+  return rec;
+}
+
+function syncProfileRoom(client: ConnectedClient): void {
+  const rec = profileDirectory.get(client.playerId);
+  if (!rec) return;
+  const r = client.roomId ? rooms.get(client.roomId) : null;
+  rec.roomCode = r?.code ?? null;
+  rec.roomName = r?.name ?? null;
+  rec.lastSeen = Date.now();
+}
+
+function searchProfiles(query: string): PlayerProfileSummary[] {
+  const q = query.trim().toLowerCase();
+  const out: PlayerProfileSummary[] = [];
+  for (const p of profileDirectory.values()) {
+    if (!q || p.playerId.toLowerCase().includes(q) || p.username.toLowerCase().includes(q)) {
+      out.push({
+        playerId: p.playerId,
+        username: p.username,
+        online: Boolean(p.clientId && clients.has(p.clientId)),
+        roomCode: p.roomCode,
+        roomName: p.roomName,
+      });
+    }
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+function sendTo(ws: WebSocket, msg: ServerMsg): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function broadcastRoom(room: RoomInternal, msg: ServerMsg, excludeId?: string): void {
+  const payload = JSON.stringify(msg);
+  for (const cid of room.players.keys()) {
+    if (cid === excludeId) continue;
+    const c = clients.get(cid);
+    if (c && c.ws.readyState === WebSocket.OPEN) c.ws.send(payload);
+  }
+}
+
+function listRoomSummaries(): RoomSummary[] {
+  const out: RoomSummary[] = [];
+  for (const r of rooms.values()) {
+    const host = r.players.get(r.hostId);
+    out.push({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      hostName: host?.name ?? 'Host',
+      players: r.players.size,
+      maxPlayers: r.maxPlayers,
+      botsCount: r.botsCount,
+      phase: r.phase,
+      mode: r.mode,
+    });
+  }
+  return out.sort((a, b) => (a.phase === 'lobby' ? -1 : 1) - (b.phase === 'lobby' ? -1 : 1));
+}
+
+function broadcastRoomList(): void {
+  const msg: ServerMsg = { type: 'room_list', rooms: listRoomSummaries() };
+  const payload = JSON.stringify(msg);
+  for (const c of clients.values()) {
+    if (!c.roomId && c.ws.readyState === WebSocket.OPEN) {
+      c.ws.send(payload);
+    }
+  }
+}
+
+function recordElimination(room: RoomInternal, victim: PlayerNetState, killer: PlayerNetState | null, weaponName: string, headshot: boolean): void {
+  if (!victim.alive) return;
+  victim.alive = false;
+  victim.deadAt = Date.now();
+  victim.hp = 0;
+  victim.firing = false;
+  victim.vehicleId = null;
+  room.deathOrder.push(victim.id);
+  const pMeta = room.players.get(victim.id);
+  if (pMeta) pMeta.alive = false;
+
+  for (const v of room.vehicles.values()) {
+    if (v.driverId === victim.id) v.driverId = null;
+  }
+
+  if (killer && killer.id !== victim.id) {
+    killer.kills += 1;
+    const kMeta = room.players.get(killer.id);
+    if (kMeta) kMeta.kills = killer.kills;
+  }
+
+  const entry: KillFeedEntry = {
+    id: ++room.killSeq,
+    killerName: killer ? killer.name : 'Blue Zone',
+    victimName: victim.name,
+    weaponName,
+    headshot,
+    timestamp: Date.now(),
+  };
+  broadcastRoom(room, { type: 'kill_feed', entry });
+
+  // Friendly mode respawns human players after 5s instead of ending match immediately
+  if (room.mode === 'friendly' && !victim.isBot) {
+    setTimeout(() => {
+      if (room.phase !== 'playing') return;
+      const sp = getSafeSpawnPoint(room, 1);
+      victim.alive = true;
+      victim.deadAt = undefined;
+      victim.hp = victim.maxHp;
+      victim.x = sp.x;
+      victim.y = sp.y;
+      victim.z = sp.z;
+      if (pMeta) pMeta.alive = true;
+    }, 5200);
+    return;
+  }
+
+  if (room.mode === 'islands_br') {
+    checkMatchEnd(room);
+  }
+}
+
+function checkMatchEnd(room: RoomInternal): void {
+  if (room.phase !== 'playing' || room.mode !== 'islands_br') return;
+  const alive: PlayerNetState[] = [];
+  for (const e of room.entities.values()) if (e.alive) alive.push(e);
+  if (alive.length <= 1) {
+    room.phase = 'ended';
+    const winner = alive[0] ?? null;
+    room.winnerId = winner?.id ?? null;
+    room.winnerName = winner?.name ?? 'Draw';
+
+    const total = room.entities.size;
+    const placements = Array.from(room.entities.values()).map((e) => {
+      let placement = 1;
+      if (!e.alive) {
+        const deathIdx = room.deathOrder.indexOf(e.id);
+        placement = deathIdx >= 0 ? Math.max(2, total - deathIdx) : total;
+      }
+      return { id: e.id, name: e.name, kills: e.kills, damage: Math.round(e.damageDealt), placement };
+    }).sort((a, b) => a.placement - b.placement);
+
+    broadcastRoom(room, {
+      type: 'match_ended',
+      winnerId: room.winnerId,
+      winnerName: room.winnerName,
+      placements,
+    });
+    broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) });
+    broadcastRoomList();
+  }
+}
+
+function startMatchInRoom(room: RoomInternal): void {
+  room.phase = 'playing';
+  room.startedAt = Date.now();
+  room.winnerId = null;
+  room.winnerName = null;
+  room.deathOrder = [];
+  room.entities.clear();
+  room.botMem.clear();
+  room.zonePhaseIdx = 0;
+  room.zone = createInitialZone(room.mode);
+  room.zoneShrinkStartRadius = room.zone.currentRadius;
+  room.zoneShrinkStartX = room.zone.centerX;
+  room.zoneShrinkStartZ = room.zone.centerZ;
+
+  spawnLootForRoom(room);
+  spawnVehiclesForRoom(room);
+
+  let idx = 0;
+  for (const pm of room.players.values()) {
+    pm.alive = true;
+    pm.kills = 0;
+    const sp = getSafeSpawnPoint(room, idx, idx === 0);
+    room.entities.set(pm.id, {
+      id: pm.id,
+      playerId: pm.playerId,
+      name: pm.name,
+      isBot: false,
+      character: pm.character,
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      stance: 'stand',
+      anim: 'gun_hold',
+      weaponId: 'm416',
+      firing: false,
+      reloading: false,
+      hp: 100,
+      maxHp: 100,
+      boost: 0,
+      vestLv: 1,
+      vestDur: VEST_ARMORS[1].maxDurability,
+      helmetLv: 1,
+      helmetDur: HELMET_ARMORS[1].maxDurability,
+      alive: true,
+      kills: 0,
+      damageDealt: 0,
+      vehicleId: null,
+    });
+    idx++;
+  }
+
+  const effectiveBots = room.mode === 'explore' ? 0 : room.botsCount;
+  for (let b = 0; b < effectiveBots; b++) {
+    const botId = `bot_${b + 1}`;
+    const sp = getSafeSpawnPoint(room, idx++, false);
+    const wChoice = WEAPONS[crypto.randomInt(Math.min(18, WEAPONS.length))];
+    const lv = (Math.random() < 0.6 ? 1 : 2) as 1 | 2;
+    room.entities.set(botId, {
+      id: botId,
+      playerId: `BOT-${b + 1}`,
+      name: BOT_NAMES[b % BOT_NAMES.length] + (b >= BOT_NAMES.length ? `-${b}` : ''),
+      isBot: true,
+      character: b % 2 === 0 ? 'eldreda' : 'soldier',
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      yaw: Math.random() * Math.PI * 2,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      stance: 'stand',
+      anim: 'run',
+      weaponId: wChoice.id,
+      firing: false,
+      reloading: false,
+      hp: 100,
+      maxHp: 100,
+      boost: 0,
+      vestLv: lv,
+      vestDur: VEST_ARMORS[lv].maxDurability,
+      helmetLv: lv,
+      helmetDur: HELMET_ARMORS[lv].maxDurability,
+      alive: true,
+      kills: 0,
+      damageDealt: 0,
+      vehicleId: null,
+    });
+    room.botMem.set(botId, {
+      goalX: room.zone.targetCenterX + (Math.random() - 0.5) * 90,
+      goalZ: room.zone.targetCenterZ + (Math.random() - 0.5) * 90,
+      strafePhase: Math.random() * Math.PI * 2,
+      fireCooldown: 0.7 + Math.random() * 1.4,
+      retargetAt: Date.now() + 4000 + Math.random() * 4000,
+    });
+  }
+
+  broadcastRoom(room, {
+    type: 'match_started',
+    room: serializeRoom(room),
+    entities: Array.from(room.entities.values()),
+    loot: Array.from(room.loot.values()),
+    vehicles: Array.from(room.vehicles.values()),
+  });
+  broadcastRoomList();
+}
+
+function removeClientFromRoom(client: ConnectedClient): void {
+  if (!client.roomId) return;
+  const room = rooms.get(client.roomId);
+  client.roomId = null;
+  syncProfileRoom(client);
+  if (!room) return;
+  room.players.delete(client.id);
+  const ent = room.entities.get(client.id);
+  if (ent) {
+    if (room.phase === 'playing' && room.mode === 'islands_br' && ent.alive) {
+      recordElimination(room, ent, null, 'Disconnect', false);
+    }
+    room.entities.delete(client.id);
+  }
+  for (const v of room.vehicles.values()) {
+    if (v.driverId === client.id) v.driverId = null;
+  }
+  if (room.players.size === 0) {
+    rooms.delete(room.id);
+  } else {
+    if (room.hostId === client.id) {
+      const nextHost = room.players.values().next().value as RoomPlayerMeta | undefined;
+      if (nextHost) {
+        room.hostId = nextHost.id;
+        nextHost.isHost = true;
+      }
+    }
+    broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) });
+  }
+  broadcastRoomList();
+}
+
+function handleMessage(client: ConnectedClient, raw: string): void {
+  let msg: ClientMsg;
+  try {
+    msg = JSON.parse(raw) as ClientMsg;
+  } catch {
+    return;
+  }
+  if (!msg || typeof msg.type !== 'string') return;
+
+  switch (msg.type) {
+    case 'list_rooms': {
+      sendTo(client.ws, { type: 'room_list', rooms: listRoomSummaries() });
+      return;
+    }
+
+    case 'register_profile': {
+      const rec = upsertProfile(client, msg.playerId, msg.username);
+      sendTo(client.ws, { type: 'profile_registered', playerId: rec.playerId, username: rec.username });
+      return;
+    }
+
+    case 'search_player': {
+      const q = sanitizeText(msg.query, '', 24);
+      sendTo(client.ws, { type: 'search_results', query: q, results: searchProfiles(q) });
+      return;
+    }
+
+    case 'create_room': {
+      removeClientFromRoom(client);
+      const rec = upsertProfile(client, msg.playerId, msg.playerName);
+      const roomName = sanitizeText(msg.name, 'Island Match', 28);
+      const maxPlayers = Math.round(clampNum(msg.maxPlayers, 2, 16, 8));
+      const mode: MapMode = msg.mode === 'friendly' ? 'friendly' : msg.mode === 'explore' ? 'explore' : 'islands_br';
+      const botsCount = mode === 'explore' ? 0 : Math.round(clampNum(msg.botsCount, 0, 16, 9));
+      const character = msg.character === 'soldier' ? 'soldier' : 'eldreda';
+
+      const roomId = `r_${crypto.randomBytes(5).toString('hex')}`;
+      const room: RoomInternal = {
+        id: roomId,
+        code: makeRoomCode(),
+        name: roomName,
+        hostId: client.id,
+        mode,
+        maxPlayers,
+        botsCount,
+        phase: 'lobby',
+        createdAt: Date.now(),
+        startedAt: 0,
+        players: new Map(),
+        entities: new Map(),
+        botMem: new Map(),
+        loot: new Map(),
+        vehicles: new Map(),
+        zone: createInitialZone(mode),
+        zonePhaseIdx: 0,
+        zoneShrinkStartRadius: 590,
+        zoneShrinkStartX: 0,
+        zoneShrinkStartZ: 0,
+        winnerId: null,
+        winnerName: null,
+        killSeq: 0,
+        deathOrder: [],
+      };
+      room.players.set(client.id, {
+        id: client.id,
+        playerId: rec.playerId,
+        name: rec.username,
+        ready: true,
+        isHost: true,
+        character,
+        kills: 0,
+        alive: true,
+      });
+      rooms.set(roomId, room);
+      client.roomId = roomId;
+      syncProfileRoom(client);
+      sendTo(client.ws, { type: 'room_joined', room: serializeRoom(room), youId: client.id });
+      broadcastRoomList();
+      return;
+    }
+
+    case 'join_room': {
+      removeClientFromRoom(client);
+      const rec = upsertProfile(client, msg.playerId, msg.playerName);
+      const key = sanitizeText(msg.roomIdOrCode, '', 24);
+      const character = msg.character === 'soldier' ? 'soldier' : 'eldreda';
+      const room = Array.from(rooms.values()).find(
+        (r) => r.id === key || r.code.toUpperCase() === key.toUpperCase(),
+      );
+      if (!room) {
+        sendTo(client.ws, { type: 'error', message: 'Room not found. Check the room code.' });
+        return;
+      }
+      if (room.phase !== 'lobby' && room.mode === 'islands_br') {
+        sendTo(client.ws, { type: 'error', message: 'That Battle Royale match already started.' });
+        return;
+      }
+      if (room.players.size >= room.maxPlayers) {
+        sendTo(client.ws, { type: 'error', message: 'Room is full.' });
+        return;
+      }
+      room.players.set(client.id, {
+        id: client.id,
+        playerId: rec.playerId,
+        name: rec.username,
+        ready: true,
+        isHost: false,
+        character,
+        kills: 0,
+        alive: true,
+      });
+      client.roomId = room.id;
+      syncProfileRoom(client);
+      sendTo(client.ws, { type: 'room_joined', room: serializeRoom(room), youId: client.id });
+      broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) }, client.id);
+      if (room.phase === 'playing') {
+        const sp = getSafeSpawnPoint(room, room.players.size);
+        room.entities.set(client.id, {
+          id: client.id,
+          playerId: rec.playerId,
+          name: rec.username,
+          isBot: false,
+          character,
+          x: sp.x, y: sp.y, z: sp.z, yaw: 0, pitch: 0, vx: 0, vz: 0,
+          stance: 'stand', anim: 'gun_hold', weaponId: 'm416', firing: false, reloading: false,
+          hp: 100, maxHp: 100, boost: 0, vestLv: 1, vestDur: 200, helmetLv: 1, helmetDur: 90,
+          alive: true, kills: 0, damageDealt: 0, vehicleId: null,
+        });
+        sendTo(client.ws, {
+          type: 'match_started',
+          room: serializeRoom(room),
+          entities: Array.from(room.entities.values()),
+          loot: Array.from(room.loot.values()),
+          vehicles: Array.from(room.vehicles.values()),
+        });
+      }
+      broadcastRoomList();
+      return;
+    }
+
+    case 'leave_room': {
+      removeClientFromRoom(client);
+      sendTo(client.ws, { type: 'room_list', rooms: listRoomSummaries() });
+      return;
+    }
+
+    case 'set_ready': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const pm = room?.players.get(client.id);
+      if (!room || !pm) return;
+      pm.ready = Boolean(msg.ready);
+      broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) });
+      return;
+    }
+
+    case 'start_match': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      if (!room || room.hostId !== client.id || room.phase !== 'lobby') return;
+      startMatchInRoom(room);
+      return;
+    }
+
+    case 'restart_room': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      if (!room || room.hostId !== client.id) return;
+      room.phase = 'lobby';
+      room.entities.clear();
+      room.botMem.clear();
+      for (const pm of room.players.values()) {
+        pm.alive = true;
+        pm.kills = 0;
+        pm.ready = true;
+      }
+      broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) });
+      broadcastRoomList();
+      return;
+    }
+
+    case 'player_state': {
+      if (!client.roomId) return;
+      const now = Date.now();
+      if (now - client.lastStateAt < 30) return;
+      client.lastStateAt = now;
+      const room = rooms.get(client.roomId);
+      const ent = room?.entities.get(client.id);
+      if (!room || room.phase !== 'playing' || !ent || !ent.alive) return;
+      const s = msg.state;
+      if (!s) return;
+      ent.x = clampNum(s.x, -WORLD_RADIUS, WORLD_RADIUS, ent.x);
+      ent.y = clampNum(s.y, -15, 110, ent.y);
+      ent.z = clampNum(s.z, -WORLD_RADIUS, WORLD_RADIUS, ent.z);
+      ent.yaw = clampNum(s.yaw, -Math.PI * 4, Math.PI * 4, ent.yaw);
+      ent.pitch = clampNum(s.pitch, -1.6, 1.6, ent.pitch);
+      ent.vx = clampNum(s.vx, -60, 60, 0);
+      ent.vz = clampNum(s.vz, -60, 60, 0);
+      ent.stance = s.stance;
+      ent.anim = s.anim;
+      ent.weaponId = WEAPON_BY_ID[s.weaponId] ? s.weaponId : ent.weaponId;
+      ent.firing = Boolean(s.firing);
+      ent.reloading = Boolean(s.reloading);
+      ent.boost = clampNum(s.boost, 0, 100, ent.boost);
+      ent.vehicleId = typeof s.vehicleId === 'string' && room.vehicles.has(s.vehicleId) ? s.vehicleId : null;
+      return;
+    }
+
+    case 'shoot': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const shooter = room?.entities.get(client.id);
+      if (!room || room.phase !== 'playing' || !shooter || !shooter.alive) return;
+      const w = WEAPON_BY_ID[msg.weaponId];
+      if (!w) return;
+      const now = Date.now();
+      const minGapMs = Math.max(36, (1000 / w.fireRateRps) * 0.72);
+      if (now - client.lastShotAt < minGapMs) return;
+      client.lastShotAt = now;
+
+      const ox = clampNum(msg.ox, -WORLD_RADIUS, WORLD_RADIUS, shooter.x);
+      const oy = clampNum(msg.oy, -15, 110, shooter.y + 1.4);
+      const oz = clampNum(msg.oz, -WORLD_RADIUS, WORLD_RADIUS, shooter.z);
+      const dx = clampNum(msg.dx, -2, 2, 0);
+      const dy = clampNum(msg.dy, -2, 2, 0);
+      const dz = clampNum(msg.dz, -2, 2, -1);
+
+      broadcastRoom(room, {
+        type: 'shot_fx',
+        shooterId: shooter.id,
+        weaponId: w.id,
+        ox, oy, oz, dx, dy, dz,
+      }, client.id);
+
+      if (msg.targetId) {
+        const target = room.entities.get(msg.targetId);
+        if (target && target.alive && target.id !== shooter.id) {
+          // Friendly mode blocks human-vs-human friendly fire
+          if (room.mode === 'friendly' && !target.isBot && !shooter.isBot) return;
+
+          const dist = Math.hypot(target.x - ox, target.z - oz);
+          const scaled = computeRangeScaledDamage(w, dist);
+          if (scaled <= 0) return; // Outside weapon's fixed max range!
+
+          const isHead = Boolean(msg.headshot);
+          const raw = scaled * (isHead ? w.headshotMult : 1.0);
+          const res = applyArmorDamage(raw, isHead, target.vestLv, target.vestDur, target.helmetLv, target.helmetDur);
+          target.vestLv = res.newVestLv;
+          target.vestDur = res.newVestDur;
+          target.helmetLv = res.newHelmetLv;
+          target.helmetDur = res.newHelmetDur;
+          target.hp = Math.max(0, target.hp - res.hpLoss);
+          target.anim = 'hit_reaction';
+          shooter.damageDealt += res.hpLoss;
+
+          // Broadcast blood impact particle burst
+          broadcastRoom(room, {
+            type: 'blood_fx',
+            x: target.x,
+            y: target.y + (isHead ? 1.55 : 1.15),
+            z: target.z,
+            headshot: isHead,
+          });
+
+          const killed = target.hp <= 0;
+          sendTo(client.ws, {
+            type: 'hit_confirm',
+            targetId: target.id,
+            damage: res.hpLoss,
+            headshot: isHead,
+            killed,
+          });
+
+          if (!target.isBot) {
+            const tc = clients.get(target.id);
+            if (tc) {
+              sendTo(tc.ws, {
+                type: 'you_damaged',
+                amount: res.hpLoss,
+                byName: shooter.name,
+                vestLv: target.vestLv,
+                vestDur: target.vestDur,
+                helmetLv: target.helmetLv,
+                helmetDur: target.helmetDur,
+                hp: target.hp,
+              });
+            }
+          }
+
+          if (killed) {
+            recordElimination(room, target, shooter, w.name, isHead);
+          }
+        }
+      }
+      return;
+    }
+
+    case 'pickup_loot': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const ent = room?.entities.get(client.id);
+      const loot = room?.loot.get(msg.lootId);
+      if (!room || !ent || !ent.alive || !loot || loot.picked) return;
+      if (Math.hypot(ent.x - loot.x, ent.z - loot.z) > 6.5) return;
+      loot.picked = true;
+
+      if (loot.kind === 'vest' && loot.level && loot.level >= ent.vestLv) {
+        ent.vestLv = loot.level;
+        ent.vestDur = VEST_ARMORS[loot.level].maxDurability;
+      } else if (loot.kind === 'helmet' && loot.level && loot.level >= ent.helmetLv) {
+        ent.helmetLv = loot.level;
+        ent.helmetDur = HELMET_ARMORS[loot.level].maxDurability;
+      }
+
+      broadcastRoom(room, {
+        type: 'loot_picked',
+        lootId: loot.id,
+        byId: ent.id,
+        kind: loot.kind,
+        itemId: loot.itemId,
+        level: loot.level,
+        qty: loot.qty,
+      });
+      return;
+    }
+
+    case 'use_heal': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const ent = room?.entities.get(client.id);
+      const def = HEAL_ITEMS[msg.healId];
+      if (!room || !ent || !ent.alive || !def) return;
+      ent.hp = Math.min(ent.maxHp, ent.hp + def.healAmount);
+      ent.boost = Math.min(100, ent.boost + def.boostAmount);
+      return;
+    }
+
+    case 'vehicle_enter': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const ent = room?.entities.get(client.id);
+      const v = room?.vehicles.get(msg.vehicleId);
+      if (!room || !ent || !ent.alive || !v) return;
+      if (v.driverId && v.driverId !== ent.id) return;
+      if (Math.hypot(ent.x - v.x, ent.z - v.z) > 9.0) return;
+      v.driverId = ent.id;
+      ent.vehicleId = v.id;
+      ent.stance = 'drive';
+      return;
+    }
+
+    case 'vehicle_exit': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const ent = room?.entities.get(client.id);
+      if (!room || !ent) return;
+      if (ent.vehicleId) {
+        const v = room.vehicles.get(ent.vehicleId);
+        if (v && v.driverId === ent.id) {
+          v.driverId = null;
+          v.speed = 0;
+        }
+        ent.vehicleId = null;
+      }
+      ent.x = clampNum(msg.x, -WORLD_RADIUS, WORLD_RADIUS, ent.x);
+      ent.y = clampNum(msg.y, -15, 110, ent.y);
+      ent.z = clampNum(msg.z, -WORLD_RADIUS, WORLD_RADIUS, ent.z);
+      ent.stance = 'stand';
+      return;
+    }
+
+    case 'vehicle_update': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const v = room?.vehicles.get(msg.vehicleId);
+      if (!room || !v || v.driverId !== client.id) return;
+      v.x = clampNum(msg.x, -WORLD_RADIUS, WORLD_RADIUS, v.x);
+      v.y = clampNum(msg.y, -10, 80, v.y);
+      v.z = clampNum(msg.z, -WORLD_RADIUS, WORLD_RADIUS, v.z);
+      v.yaw = clampNum(msg.yaw, -Math.PI * 4, Math.PI * 4, v.yaw);
+      v.speed = clampNum(msg.speed, -25, 50, 0);
+      return;
+    }
+
+    case 'vehicle_roadkill': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const v = room?.vehicles.get(msg.vehicleId);
+      const driver = room?.entities.get(client.id);
+      const target = room?.entities.get(msg.targetId);
+      if (!room || room.phase !== 'playing' || !v || !driver || !target) return;
+      if (v.driverId !== client.id || !target.alive || target.id === driver.id) return;
+      if (room.mode === 'friendly' && !target.isBot && !driver.isBot) return;
+      const spd = Math.abs(clampNum(msg.speed, -50, 50, v.speed));
+      if (spd < 3.6) return;
+      if (Math.hypot(target.x - v.x, target.z - v.z) > 6.5) return;
+
+      // Instant lethal roadkill — SPOT DEAD!
+      const dmg = target.hp;
+      target.hp = 0;
+      driver.damageDealt += dmg;
+      broadcastRoom(room, { type: 'blood_fx', x: target.x, y: target.y + 1.0, z: target.z, headshot: true });
+      sendTo(client.ws, { type: 'hit_confirm', targetId: target.id, damage: dmg, headshot: true, killed: true });
+      if (!target.isBot) {
+        const tc = clients.get(target.id);
+        if (tc) {
+          sendTo(tc.ws, {
+            type: 'you_damaged',
+            amount: dmg,
+            byName: `${driver.name} (${v.kind.replace('_', ' ').toUpperCase()})`,
+            vestLv: target.vestLv, vestDur: target.vestDur,
+            helmetLv: target.helmetLv, helmetDur: target.helmetDur,
+            hp: 0,
+          });
+        }
+      }
+      recordElimination(room, target, driver, `ROADKILL · ${v.kind.replace('_', ' ').toUpperCase()}`, true);
+      return;
+    }
+  }
+}
+
+function tickRoom(room: RoomInternal, dt: number): void {
+  if (room.phase !== 'playing') return;
+
+  // 1. Blue Zone progression (enabled only in Battle Royale mode)
+  if (room.zone.enabled) {
+    const zp = ZONE_PHASES[Math.min(ZONE_PHASES.length - 1, room.zonePhaseIdx)];
+    room.zone.timeRemainingSec = Math.max(0, room.zone.timeRemainingSec - dt);
+    if (!room.zone.shrinking) {
+      if (room.zone.timeRemainingSec <= 0) {
+        room.zone.shrinking = true;
+        room.zone.timeRemainingSec = zp.shrinkSec;
+        room.zoneShrinkStartRadius = room.zone.currentRadius;
+        room.zoneShrinkStartX = room.zone.centerX;
+        room.zoneShrinkStartZ = room.zone.centerZ;
+      }
+    } else {
+      const progress = 1 - room.zone.timeRemainingSec / Math.max(0.1, zp.shrinkSec);
+      room.zone.currentRadius = room.zoneShrinkStartRadius + (room.zone.targetRadius - room.zoneShrinkStartRadius) * progress;
+      room.zone.centerX = room.zoneShrinkStartX + (room.zone.targetCenterX - room.zoneShrinkStartX) * progress;
+      room.zone.centerZ = room.zoneShrinkStartZ + (room.zone.targetCenterZ - room.zoneShrinkStartZ) * progress;
+      if (room.zone.timeRemainingSec <= 0) {
+        room.zone.shrinking = false;
+        room.zone.currentRadius = room.zone.targetRadius;
+        room.zone.centerX = room.zone.targetCenterX;
+        room.zone.centerZ = room.zone.targetCenterZ;
+        if (room.zonePhaseIdx < ZONE_PHASES.length - 1) {
+          room.zonePhaseIdx++;
+          const nextP = ZONE_PHASES[room.zonePhaseIdx];
+          room.zone.phase = room.zonePhaseIdx + 1;
+          room.zone.targetRadius = nextP.radius;
+          room.zone.damagePerSec = nextP.dps;
+          room.zone.timeRemainingSec = nextP.waitSec;
+          const shiftMax = Math.max(0, (room.zone.currentRadius - nextP.radius) * 0.4);
+          const a = Math.random() * Math.PI * 2;
+          room.zone.targetCenterX = room.zone.centerX + Math.cos(a) * Math.random() * shiftMax;
+          room.zone.targetCenterZ = room.zone.centerZ + Math.sin(a) * Math.random() * shiftMax;
+        } else {
+          room.zone.timeRemainingSec = 10;
+        }
+      }
+    }
+  }
+
+  // 2. Zone damage, Boost regen & Bot AI
+  const now = Date.now();
+  const entitiesArr = Array.from(room.entities.values());
+  for (const ent of entitiesArr) {
+    if (!ent.alive) continue;
+    if (room.zone.enabled) {
+      const distFromZone = Math.hypot(ent.x - room.zone.centerX, ent.z - room.zone.centerZ);
+      if (distFromZone > room.zone.currentRadius + 1.5) {
+        ent.hp = Math.max(0, ent.hp - room.zone.damagePerSec * dt);
+        if (ent.hp <= 0) {
+          recordElimination(room, ent, null, 'Blue Zone', false);
+          continue;
+        }
+      }
+    }
+    if (ent.boost > 0) {
+      ent.boost = Math.max(0, ent.boost - dt * 1.4);
+      ent.hp = Math.min(ent.maxHp, ent.hp + dt * 1.8);
+    }
+
+    if (ent.isBot) {
+      const mem = room.botMem.get(ent.id);
+      if (!mem) continue;
+      let nearest: PlayerNetState | null = null;
+      let nearestD = 64;
+      for (const other of entitiesArr) {
+        if (!other.alive || other.id === ent.id) continue;
+        if (room.mode === 'friendly' && other.isBot) continue;
+        const d = Math.hypot(other.x - ent.x, other.z - ent.z);
+        if (d < nearestD) {
+          nearestD = d;
+          nearest = other;
+        }
+      }
+
+      const distFromZone = Math.hypot(ent.x - room.zone.centerX, ent.z - room.zone.centerZ);
+      if ((room.zone.enabled && distFromZone > room.zone.targetRadius * 0.86) || now > mem.retargetAt) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.random() * (room.zone.enabled ? Math.max(8, room.zone.targetRadius * 0.6) : 95);
+        mem.goalX = room.zone.targetCenterX + Math.cos(a) * rr;
+        mem.goalZ = room.zone.targetCenterZ + Math.sin(a) * rr;
+        mem.retargetAt = now + 4500 + Math.random() * 4500;
+      }
+
+      ent.firing = false;
+      if (nearest && nearestD < 48) {
+        const dx = nearest.x - ent.x;
+        const dz = nearest.z - ent.z;
+        ent.yaw = Math.atan2(-dx, -dz);
+        mem.strafePhase += dt * 1.6;
+        const moveX = (-dz / Math.max(0.1, nearestD)) * Math.sin(mem.strafePhase) * 3.4;
+        const moveZ = (dx / Math.max(0.1, nearestD)) * Math.sin(mem.strafePhase) * 3.4;
+        ent.x += moveX * dt;
+        ent.z += moveZ * dt;
+        ent.y = surfaceHeightAt(ent.x, ent.z);
+        ent.stance = Math.sin(mem.strafePhase * 0.5) > 0.65 ? 'sit' : 'stand';
+        ent.anim = ent.stance === 'sit' ? 'sit' : 'gunplay';
+
+        mem.fireCooldown -= dt;
+        if (mem.fireCooldown <= 0) {
+          const w = WEAPON_BY_ID[ent.weaponId] ?? WEAPONS[0];
+          mem.fireCooldown = w.category === 'bat' ? 1.1 : 0.6 + Math.random() * 0.6;
+          ent.firing = true;
+          broadcastRoom(room, {
+            type: 'shot_fx',
+            shooterId: ent.id,
+            weaponId: w.id,
+            ox: ent.x, oy: ent.y + 1.35, oz: ent.z,
+            dx: dx / Math.max(0.1, nearestD), dy: 0, dz: dz / Math.max(0.1, nearestD),
+          });
+          if (Math.random() < (nearestD < 22 ? 0.30 : 0.14)) {
+            const scaled = computeRangeScaledDamage(w, nearestD) * 0.38;
+            if (scaled > 0) {
+              const res = applyArmorDamage(scaled, false, nearest.vestLv, nearest.vestDur, nearest.helmetLv, nearest.helmetDur);
+              nearest.vestLv = res.newVestLv;
+              nearest.vestDur = res.newVestDur;
+              nearest.hp = Math.max(0, nearest.hp - res.hpLoss);
+              ent.damageDealt += res.hpLoss;
+              broadcastRoom(room, { type: 'blood_fx', x: nearest.x, y: nearest.y + 1.15, z: nearest.z, headshot: false });
+              if (!nearest.isBot) {
+                const tc = clients.get(nearest.id);
+                if (tc) {
+                  sendTo(tc.ws, {
+                    type: 'you_damaged',
+                    amount: res.hpLoss, byName: ent.name,
+                    vestLv: nearest.vestLv, vestDur: nearest.vestDur,
+                    helmetLv: nearest.helmetLv, helmetDur: nearest.helmetDur, hp: nearest.hp,
+                  });
+                }
+              }
+              if (nearest.hp <= 0) recordElimination(room, nearest, ent, w.name, false);
+            }
+          }
+        }
+      } else {
+        const gdx = mem.goalX - ent.x;
+        const gdz = mem.goalZ - ent.z;
+        const gd = Math.hypot(gdx, gdz);
+        if (gd > 2.5) {
+          const speed = room.zone.enabled && distFromZone > room.zone.currentRadius ? 6.6 : 4.6;
+          ent.x += (gdx / gd) * speed * dt;
+          ent.z += (gdz / gd) * speed * dt;
+          ent.yaw = Math.atan2(-gdx, -gdz);
+          ent.vx = (gdx / gd) * speed;
+          ent.vz = (gdz / gd) * speed;
+          ent.y = surfaceHeightAt(ent.x, ent.z);
+          ent.anim = groundHeightAt(ent.x, ent.z) < -0.1 ? 'swim' : speed > 5.5 ? 'fast_run' : 'run';
+          ent.stance = ent.anim === 'swim' ? 'swim' : 'stand';
+        } else {
+          ent.anim = 'idle';
+        }
+      }
+    }
+  }
+
+  // 3. Authoritative Vehicle Roadkill check (instant SPOT DEAD on high-speed impact!)
+  for (const v of room.vehicles.values()) {
+    if (!v.driverId || Math.abs(v.speed) < 3.8) continue;
+    const driver = room.entities.get(v.driverId);
+    if (!driver) continue;
+    const hitR = v.kind === 'ural_4320' ? 3.2 : v.kind === 'ford_transit' ? 2.75 : 2.45;
+    for (const target of entitiesArr) {
+      if (!target.alive || target.id === driver.id || target.vehicleId === v.id) continue;
+      if (room.mode === 'friendly' && !target.isBot && !driver.isBot) continue;
+      if (Math.hypot(target.x - v.x, target.z - v.z) <= hitR) {
+        const dmg = target.hp;
+        target.hp = 0;
+        driver.damageDealt += dmg;
+        broadcastRoom(room, { type: 'blood_fx', x: target.x, y: target.y + 1.0, z: target.z, headshot: true });
+        const dc = clients.get(driver.id);
+        if (dc) sendTo(dc.ws, { type: 'hit_confirm', targetId: target.id, damage: dmg, headshot: true, killed: true });
+        if (!target.isBot) {
+          const tc = clients.get(target.id);
+          if (tc) {
+            sendTo(tc.ws, {
+              type: 'you_damaged',
+              amount: dmg,
+              byName: `${driver.name} (${v.kind.replace('_', ' ').toUpperCase()})`,
+              vestLv: target.vestLv, vestDur: target.vestDur,
+              helmetLv: target.helmetLv, helmetDur: target.helmetDur,
+              hp: 0,
+            });
+          }
+        }
+        recordElimination(room, target, driver, `ROADKILL · ${v.kind.replace('_', ' ').toUpperCase()}`, true);
+      }
+    }
+  }
+
+  let aliveCount = 0;
+  for (const e of room.entities.values()) if (e.alive) aliveCount++;
+  broadcastRoom(room, {
+    type: 'world_tick',
+    entities: entitiesArr,
+    vehicles: Array.from(room.vehicles.values()),
+    zone: { ...room.zone },
+    aliveCount,
+  });
+}
+
+async function main() {
+  const app = express();
+  app.use(express.json({ limit: '16kb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, rooms: rooms.size, players: clients.size, directory: profileDirectory.size });
+  });
+
+  app.get('/api/rooms', (_req, res) => {
+    res.json({ rooms: listRoomSummaries() });
+  });
+
+  app.get('/api/players/search', (req, res) => {
+    const q = sanitizeText(req.query.q, '', 24);
+    res.json({ results: searchProfiles(q) });
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16384 });
+
+  wss.on('connection', (ws) => {
+    const client: ConnectedClient = {
+      id: `p_${crypto.randomBytes(5).toString('hex')}`,
+      playerId: makePlayerId(),
+      ws,
+      roomId: null,
+      playerName: 'Survivor',
+      lastShotAt: 0,
+      lastStateAt: 0,
+    };
+    clients.set(client.id, client);
+    sendTo(ws, { type: 'welcome', clientId: client.id });
+    sendTo(ws, { type: 'room_list', rooms: listRoomSummaries() });
+
+    ws.on('message', (data) => handleMessage(client, String(data)));
+    const cleanup = () => {
+      const rec = profileDirectory.get(client.playerId);
+      if (rec && rec.clientId === client.id) {
+        rec.clientId = null;
+        rec.roomCode = null;
+        rec.roomName = null;
+      }
+      removeClientFromRoom(client);
+      clients.delete(client.id);
+    };
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
+  });
+
+  let lastTick = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    const dt = Math.min(0.25, (now - lastTick) / 1000);
+    lastTick = now;
+    for (const room of rooms.values()) tickRoom(room, dt);
+  }, 100);
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    const publicDir = path.resolve(__dirname, 'public');
+    if (fs.existsSync(distDir)) app.use(express.static(distDir));
+    if (fs.existsSync(publicDir)) app.use(express.static(publicDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Wildzone Battle Royale server listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
+  });
+}
+
+main().catch((err) => {
+  console.error('Server boot failed:', err);
+  process.exit(1);
+});

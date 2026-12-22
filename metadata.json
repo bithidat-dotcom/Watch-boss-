@@ -1,0 +1,8 @@
+{
+  "name": "Remix Wild Survival",
+  "description": "3D open-world island survival game with crafting, base building, dynamic weather, wildlife AI, hostile creatures, and a mysterious storyline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
