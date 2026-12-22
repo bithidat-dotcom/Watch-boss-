@@ -45,8 +45,10 @@ import {
   CAMP_TENT_SITES,
   CONCRETE_BUILDING_SITES,
   HOUSE_SITES,
+  HOUSE_TOWN_LANDMARK,
   TANK_COVER_SITES,
   TERRAIN_SIZE,
+  TRAIN_STATION_SITE,
   WATER_LEVEL,
   WATER_TANK_SITES,
   WORLD_RADIUS,
@@ -280,11 +282,14 @@ export class BattleRoyaleWorld {
   private realTreeMeshes: THREE.InstancedMesh[] = [];
   private oakTreeMeshes: THREE.InstancedMesh[] = [];
   private lowPolyTreeMeshes: THREE.InstancedMesh[] = [];
+  private lowPolyAltTreeMeshes: THREE.InstancedMesh[] = [];
   private tropicalMesh: THREE.InstancedMesh | null = null;
   private grassMesh: THREE.InstancedMesh | null = null;
+  private grassLowPolyMesh: THREE.InstancedMesh | null = null;
   private circleColliders: CircleCollider[] = [];
   private boxColliders: BoxCollider[] = [];
   private houseGroup = new THREE.Group();
+  private houseMeshById = new Map<string, THREE.Object3D>();
   private houseCollidersAdded = false;
   private isTouchDevice = false;
   private spawnAnimTimer = 0;
@@ -850,18 +855,26 @@ export class BattleRoyaleWorld {
   }
 
   private upgradeRealSkyClouds(loaded: LoadedGameAssets): void {
-    if (!loaded.dubaiCloudsScene) return;
+    const templates = [
+      loaded.dubaiCloudsScene,
+      loaded.fluffyCloudScene,
+      loaded.cloudTestScene,
+      loaded.dubaiCloudsAltScene,
+    ].filter((c): c is THREE.Group => Boolean(c));
+    if (templates.length === 0) return;
+
     this.clouds.clear();
-    const count = this.isSoftwareGl ? 14 : 26;
+    const count = this.isSoftwareGl ? 16 : 32;
     for (let i = 0; i < count; i++) {
-      const c = loaded.dubaiCloudsScene.clone(true);
-      const s = 1.6 + hash2D(i, 19) * 1.9;
-      c.scale.set(s * 1.45, s * 0.9, s * 1.25);
+      const tpl = templates[i % templates.length];
+      const c = tpl.clone(true);
+      const s = 1.5 + hash2D(i, 19) * 2.1;
+      c.scale.set(s * 1.45, s * 0.92, s * 1.28);
       c.rotation.y = hash2D(i, 29) * Math.PI * 2;
       c.position.set(
-        (hash2D(i, 31) - 0.5) * 1240,
-        78 + hash2D(i, 37) * 48,
-        (hash2D(i, 41) - 0.5) * 1240,
+        (hash2D(i, 31) - 0.5) * 1260,
+        76 + hash2D(i, 37) * 52,
+        (hash2D(i, 41) - 0.5) * 1260,
       );
       this.clouds.add(c);
     }
@@ -1108,14 +1121,16 @@ export class BattleRoyaleWorld {
   }
 
   private populateEnvironment(): void {
-    // 0. Solid residential houses on EVERY HOUSE_SITE immediately (upgraded seamlessly to house_jp.glb!)
+    // 0. Solid residential houses on EVERY HOUSE_SITE immediately (upgraded seamlessly to house_jp.glb / american_house.glb!)
     this.houseGroup.clear();
+    this.houseMeshById.clear();
     HOUSE_SITES.forEach((hs, idx) => {
       const hModel = createProceduralHouseModel(idx, this.mats);
       const y = groundHeightAt(hs.x, hs.z);
       hModel.position.set(hs.x, y - 0.08, hs.z);
       hModel.rotation.y = hs.rotY;
       this.houseGroup.add(hModel);
+      this.houseMeshById.set(hs.id, hModel);
       if (!this.houseCollidersAdded) {
         this.addBoxCollider(hs.x, hs.z, 4.9, 4.1, hs.rotY);
       }
@@ -1132,11 +1147,11 @@ export class BattleRoyaleWorld {
       this.addBoxCollider(t.x, t.z, 2.05, 3.05, t.rotY);
     }
 
-    // 2. High-graphic burning fire barrels near camps & key compounds on all 6 islands
+    // 2. High-graphic burning fire barrels near camps & key compounds on all 7 islands
     // Attach dynamic PointLights only to the 3 primary camps to keep per-fragment lighting fast
     const fireSpots: Array<[number, number]> = [
       [-10, 62], [-56, -14], [58, 74], [344, 16], [-12, -296], [-276, 256],
-      [-286, -248], [-318, -270], [26, 74], [332, -276], [358, -252],
+      [-286, -248], [-318, -270], [26, 74], [332, -276], [358, -252], [234, 258], [340, 278],
     ];
     fireSpots.forEach(([fx, fz], idx) => {
       this.buildAnimatedFireBarrel(fx, groundHeightAt(fx, fz), fz, idx < 3);
@@ -1474,14 +1489,18 @@ export class BattleRoyaleWorld {
         this.addBoxCollider(cb.x, cb.z, tpl.hx, tpl.hz, cb.rotY);
       }
     } else if (key === 'lowPolyTrees') {
-      this.buildInstancedTreeBatch(loaded.lowPolyTreeParts, this.lowPolyTreeSpots, this.lowPolyTreeMeshes);
+      const primarySpots = this.lowPolyTreeSpots.filter((_, idx) => idx % 2 === 0);
+      this.buildInstancedTreeBatch(loaded.lowPolyTreeParts, primarySpots, this.lowPolyTreeMeshes);
+    } else if (key === 'lowPolyTreesAlt') {
+      const altSpots = this.lowPolyTreeSpots.filter((_, idx) => idx % 2 === 1);
+      this.buildInstancedTreeBatch(loaded.treeLowPolyAltParts, altSpots, this.lowPolyAltTreeMeshes);
     } else if (key === 'oakTrees') {
       this.buildInstancedTreeBatch(loaded.oakInstancedParts, this.oakTreeSpots, this.oakTreeMeshes);
     } else if (key === 'treeAnimate') {
       this.buildInstancedTreeBatch(loaded.treeInstancedParts, this.realTreeSpots, this.realTreeMeshes);
       if (loaded.treeAnimateScene) {
         const animTreeSpots: Array<[number, number, number]> = [
-          [-22, 62, 0.1], [26, 62, 1.4], [-264, -228, 1.1],
+          [-22, 62, 0.1], [26, 62, 1.4], [-264, -228, 1.1], [312, 242, 0.9],
         ];
         for (const [tx, tz, ry] of animTreeSpots) {
           if (isOnRoad(tx, tz, 4.5)) continue;
@@ -1499,18 +1518,131 @@ export class BattleRoyaleWorld {
         }
       }
     } else if (key === 'houseJp' && loaded.houseJpScene) {
-      // Replace instant procedural houses seamlessly with real Japanese residential GLB houses
-      this.houseGroup.clear();
+      // Upgrade mainland & outer island houses to Japanese GLB houses (leave House Town sites for american_house)
       for (const hs of HOUSE_SITES) {
+        if (hs.id.startsWith('h_town_')) continue;
+        const prev = this.houseMeshById.get(hs.id);
+        if (prev) this.houseGroup.remove(prev);
         const y = groundHeightAt(hs.x, hs.z);
         const hClone = loaded.houseJpScene.clone(true);
         hClone.position.set(hs.x, y - 0.06, hs.z);
         hClone.rotation.y = hs.rotY;
         this.houseGroup.add(hClone);
+        this.houseMeshById.set(hs.id, hClone);
+      }
+    } else if (key === 'americanHouse' && loaded.americanHouseScene) {
+      // Upgrade House Town Side Island homes to real American House GLBs
+      for (const hs of HOUSE_SITES) {
+        if (!hs.id.startsWith('h_town_')) continue;
+        const prev = this.houseMeshById.get(hs.id);
+        if (prev) this.houseGroup.remove(prev);
+        const y = groundHeightAt(hs.x, hs.z);
+        const hClone = loaded.americanHouseScene.clone(true);
+        hClone.position.set(hs.x, y - 0.06, hs.z);
+        hClone.rotation.y = hs.rotY;
+        this.houseGroup.add(hClone);
+        this.houseMeshById.set(hs.id, hClone);
+      }
+    } else if (key === 'houseTownCity' && loaded.lowPolyCityScene) {
+      const city = loaded.lowPolyCityScene.clone(true);
+      const cy = groundHeightAt(HOUSE_TOWN_LANDMARK.x, HOUSE_TOWN_LANDMARK.z);
+      city.position.set(HOUSE_TOWN_LANDMARK.x, cy - 0.08, HOUSE_TOWN_LANDMARK.z);
+      city.rotation.y = HOUSE_TOWN_LANDMARK.rotY;
+      city.scale.setScalar(1.35);
+      this.scene.add(city);
+      // Four quadrant colliders keeping cross-roads navigable through the town plaza
+      for (const [ox, oz] of [[-14, -14], [14, -14], [-14, 14], [14, 14]]) {
+        this.addBoxCollider(HOUSE_TOWN_LANDMARK.x + ox, HOUSE_TOWN_LANDMARK.z + oz, 5.2, 5.2, HOUSE_TOWN_LANDMARK.rotY);
+      }
+    } else if (key === 'trainStation' && loaded.trainStationScene) {
+      const st = loaded.trainStationScene.clone(true);
+      const sy = groundHeightAt(TRAIN_STATION_SITE.x, TRAIN_STATION_SITE.z);
+      st.position.set(TRAIN_STATION_SITE.x, sy - 0.08, TRAIN_STATION_SITE.z);
+      st.rotation.y = TRAIN_STATION_SITE.rotY;
+      this.scene.add(st);
+      this.addBoxCollider(TRAIN_STATION_SITE.x, TRAIN_STATION_SITE.z, 8.8, 4.6, TRAIN_STATION_SITE.rotY);
+    } else if (key === 'lowPolyBuilding' && loaded.lowPolyBuildingScene) {
+      const bSpots: Array<[number, number, number]> = [
+        [316, 224, -0.78],
+        [352, 294, 0.78],
+        [246, 270, 2.35],
+        [302, -264, 0.25],
+        [362, -296, -1.2],
+      ];
+      for (const [bx, bz, ry] of bSpots) {
+        if (isOnRoad(bx, bz, 3.5)) continue;
+        const b = loaded.lowPolyBuildingScene.clone(true);
+        b.position.set(bx, groundHeightAt(bx, bz) - 0.08, bz);
+        b.rotation.y = ry;
+        this.scene.add(b);
+        this.addBoxCollider(bx, bz, 4.2, 4.2, ry);
+      }
+    } else if (key === 'grassPatch') {
+      if (loaded.grassLowPolyPart) {
+        if (this.grassLowPolyMesh) this.scene.remove(this.grassLowPolyMesh);
+        const count = this.isSoftwareGl ? 110 : 260;
+        const inst = new THREE.InstancedMesh(loaded.grassLowPolyPart.geo, loaded.grassLowPolyPart.mat, count);
+        inst.castShadow = false;
+        inst.receiveShadow = true;
+        const dummy = new THREE.Object3D();
+        let placed = 0;
+        for (let i = 0; i < count * 6 && placed < count; i++) {
+          const x = (hash2D(i, 311) - 0.5) * 1020;
+          const z = (hash2D(i, 331) - 0.5) * 1020;
+          if (isOnRoad(x, z, 2.8) || isNearHouse(x, z, 12) || isNearConcreteBuilding(x, z, 13)) continue;
+          const h = groundHeightAt(x, z);
+          const b = biomeAt(x, z);
+          if (h < 1.5 || b === 'ocean' || b === 'beach' || b === 'ice' || b === 'snow' || b === 'desert') continue;
+          const s = 0.8 + hash2D(i, 347) * 1.1;
+          dummy.position.set(x, h - 0.05, z);
+          dummy.rotation.set(0, hash2D(i, 353) * Math.PI * 2, 0);
+          dummy.scale.setScalar(s);
+          dummy.updateMatrix();
+          inst.setMatrixAt(placed++, dummy.matrix);
+        }
+        inst.count = placed;
+        inst.instanceMatrix.needsUpdate = true;
+        inst.computeBoundingSphere();
+        this.grassLowPolyMesh = inst;
+        this.scene.add(inst);
+      }
+      if (loaded.simpleGrassGroundScene) {
+        const spots: Array<[number, number]> = [
+          [260, 260], [312, 290], [288, 224], [-18, 48], [22, 48], [-82, -24], [-290, -254],
+        ];
+        for (let i = 0; i < spots.length; i++) {
+          const [gx, gz] = spots[i];
+          const g = loaded.simpleGrassGroundScene.clone(true);
+          g.position.set(gx, groundHeightAt(gx, gz) - 0.08, gz);
+          g.rotation.y = i * 0.9;
+          g.scale.set(2.4, 1.0, 2.4);
+          this.scene.add(g);
+        }
+      }
+      if (loaded.grassyGroundPatchScene) {
+        const pSpots: Array<[number, number]> = [
+          [242, 232], [336, 256], [268, 316], [-32, 82], [32, 82],
+        ];
+        for (let i = 0; i < pSpots.length; i++) {
+          const [gx, gz] = pSpots[i];
+          const gp = loaded.grassyGroundPatchScene.clone(true);
+          gp.position.set(gx, groundHeightAt(gx, gz) - 0.06, gz);
+          gp.rotation.y = i * 1.1;
+          gp.scale.set(2.8, 1.0, 2.8);
+          this.scene.add(gp);
+        }
+      }
+      if (loaded.planeWaterLowScene) {
+        for (const [wx, wz] of [[156, 144], [-170, 158]] as Array<[number, number]>) {
+          const wp = loaded.planeWaterLowScene.clone(true);
+          wp.position.set(wx, WATER_LEVEL - 0.03, wz);
+          wp.scale.set(18, 1, 18);
+          this.scene.add(wp);
+        }
       }
     } else if (key === 'smallTree' && loaded.smallTreeScene) {
       const smallSpots: Array<[number, number, number]> = [
-        [-14, 52, 0.5], [19, 54, 2.2], [-276, -216, 1.4], [292, -264, 0.7],
+        [-14, 52, 0.5], [19, 54, 2.2], [-276, -216, 1.4], [292, -264, 0.7], [304, 212, 1.2],
       ];
       for (const [sx, sz, ry] of smallSpots) {
         if (isOnRoad(sx, sz, 4.0)) continue;
@@ -2932,27 +3064,43 @@ export class BattleRoyaleWorld {
       av.group.position.z += (av.targetZ - av.group.position.z) * Math.min(1, dt * 10);
       av.group.rotation.y = av.targetYaw;
       const moveSpd = Math.hypot(av.group.position.x - prevX, av.group.position.z - prevZ) / Math.max(0.001, dt);
-
-      // Visible bob/lean stride so enemies/bots ALWAYS look alive & moving
-      if (moveSpd > 0.35) {
-        av.stepPhase += dt * (moveSpd > 5.2 ? 12 : 8);
-        av.bodyPivot.position.y = Math.abs(Math.sin(av.stepPhase)) * 0.09;
-        av.bodyPivot.rotation.z = Math.sin(av.stepPhase) * 0.05;
-      } else {
-        av.bodyPivot.position.y = av.stance === 'sit' ? -0.26 : av.stance === 'lay' ? -0.58 : 0;
-        av.bodyPivot.rotation.z = 0;
+      const isMoving = moveSpd > 0.35;
+      if (isMoving) {
+        av.stepPhase += dt * (moveSpd > 5.2 ? 12 : av.stance === 'sit' ? 7 : av.stance === 'lay' ? 5 : 8);
       }
-      av.bodyPivot.rotation.x = av.stance === 'lay' ? -1.2 : 0;
 
       if (av.eldredaMixer) {
+        // Eldreda GLB uses Mixamo FBX clips (fast_run, gunplay, hit_reaction, reloading); apply clean crouch/prone poses on bodyPivot!
+        if (av.stance === 'lay') {
+          av.bodyPivot.rotation.x = -Math.PI / 2 + 0.1;
+          av.bodyPivot.rotation.z = isMoving ? Math.sin(av.stepPhase) * 0.06 : 0;
+          av.bodyPivot.position.y = 0.22 + (isMoving ? Math.abs(Math.sin(av.stepPhase)) * 0.04 : 0);
+        } else if (av.stance === 'sit') {
+          av.bodyPivot.rotation.x = 0.24;
+          av.bodyPivot.rotation.z = isMoving ? Math.sin(av.stepPhase) * 0.04 : 0;
+          av.bodyPivot.position.y = -0.44 + (isMoving ? Math.abs(Math.sin(av.stepPhase)) * 0.05 : 0);
+        } else {
+          av.bodyPivot.rotation.x = 0;
+          av.bodyPivot.rotation.z = isMoving ? Math.sin(av.stepPhase) * 0.05 : 0;
+          av.bodyPivot.position.y = isMoving ? Math.abs(Math.sin(av.stepPhase)) * 0.09 : 0;
+        }
         const clipKey: 'fast_run' | 'gunplay' | 'hit_reaction' | 'reloading' =
           av.anim === 'hit_reaction' ? 'hit_reaction' :
           av.anim === 'reloading' ? 'reloading' :
-          moveSpd > 0.5 || av.anim === 'fast_run' || av.anim === 'run' ? 'fast_run' : 'gunplay';
+          isMoving || av.anim === 'fast_run' || av.anim === 'run' || av.anim === 'sprint' ? 'fast_run' : 'gunplay';
         av.eldredaCurrent = this.playEldredaClip(av.eldredaActions, av.eldredaCurrent, clipKey);
-        av.eldredaMixer.update(dt);
+        const speedScale = av.stance === 'lay' ? (isMoving ? 0.5 : 0.15) : av.stance === 'sit' ? 0.65 : 1.0;
+        av.eldredaMixer.update(dt * speedScale);
       } else if (av.fallbackAnim) {
-        const mapped = av.stance === 'sit' || av.stance === 'lay' ? 'sit' : av.stance === 'swim' ? 'swim' : moveSpd > 5.2 ? 'sprint' : moveSpd > 0.5 ? 'run' : 'idle';
+        // Procedural HumanoidAnimator owns hips Y-drop & prone sleep rotation — zero double rotation on bodyPivot!
+        av.bodyPivot.rotation.set(0, 0, isMoving && av.stance === 'stand' ? Math.sin(av.stepPhase) * 0.04 : 0);
+        av.bodyPivot.position.set(0, 0, 0);
+        const mapped =
+          av.stance === 'lay' ? 'sleep' :
+          av.stance === 'sit' ? 'sit' :
+          av.stance === 'swim' ? 'swim' :
+          moveSpd > 5.2 || av.anim === 'fast_run' || av.anim === 'sprint' ? 'sprint' :
+          isMoving || av.anim === 'run' ? 'run' : 'idle';
         av.fallbackAnim.setState(mapped);
         av.fallbackAnim.update(dt);
       }
@@ -3683,6 +3831,9 @@ export class BattleRoyaleWorld {
     this.realTreeMeshes = [];
     this.oakTreeMeshes = [];
     this.lowPolyTreeMeshes = [];
+    this.lowPolyAltTreeMeshes = [];
+    this.grassLowPolyMesh = null;
+    this.houseMeshById.clear();
     for (const sb of this.soccerBalls) {
       this.scene.remove(sb.group);
       const core = sb.group.children[0] as THREE.Mesh | undefined;

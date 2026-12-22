@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { BrHudSnapshot } from '../game/brWorld';
-import { BRIDGE_DEFS, CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, ISLAND_DEFS, ROAD_SEGMENTS, WORLD_RADIUS } from '../game/terrain';
+import { BRIDGE_DEFS, CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, HOUSE_TOWN_LANDMARK, ISLAND_DEFS, ROAD_SEGMENTS, TRAIN_STATION_SITE, WORLD_RADIUS } from '../game/terrain';
 
 interface BrMapModalProps {
   hud: BrHudSnapshot;
@@ -26,7 +26,7 @@ export function BrMapModal({ hud, onClose }: BrMapModalProps) {
     ctx.save();
     ctx.translate(half, half);
 
-    // All 6 Biomes / Islands matching expanded 1560m map
+    // All 7 Biomes / Islands matching expanded 1560m map
     for (const isl of ISLAND_DEFS) {
       ctx.fillStyle = isl.color;
       ctx.beginPath();
@@ -53,6 +53,12 @@ export function BrMapModal({ hud, onClose }: BrMapModalProps) {
       ctx.lineTo(b.x2 * scale, b.z2 * scale);
       ctx.stroke();
     }
+
+    // House Town Plaza & Train Station markers
+    ctx.fillStyle = '#a3e635';
+    ctx.fillRect(HOUSE_TOWN_LANDMARK.x * scale - 6, HOUSE_TOWN_LANDMARK.z * scale - 6, 12, 12);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(TRAIN_STATION_SITE.x * scale - 4, TRAIN_STATION_SITE.z * scale - 4, 8, 8);
 
     // Concrete building footprints
     ctx.fillStyle = '#cbd5e1';

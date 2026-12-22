@@ -20,6 +20,7 @@ import type {
   RoomFullSnapshot,
   RoomSummary,
   ServerMsg,
+  ServerType,
   VehicleNetState,
 } from './game/netTypes';
 import { AURA_ROSTER, AURA_ROSTER_BY_ID, DEFAULT_ROSTER_ID, type AuraRosterId } from './game/roster';
@@ -153,14 +154,15 @@ export function App() {
   const netRef = useRef<NetClient | null>(null);
   const lifecycleRef = useRef<MatchLifecycleController | null>(null);
 
-  const quickSoloPendingRef = useRef(false);
   const youIdRef = useRef<string | null>(null);
   const matchReadyResolverRef = useRef<((payload: PendingMatchPayload) => void) | null>(null);
   const payloadTimeoutRef = useRef<number | null>(null);
-  const lastLaunchParamsRef = useRef<{ kind: 'quick'; playerName: string; mode: MapMode } | { kind: 'host'; mode: MapMode } | null>(null);
+  const lastLaunchParamsRef = useRef<{ kind: 'host'; mode: MapMode } | null>(null);
   const rosterIdRef = useRef<AuraRosterId>(DEFAULT_ROSTER_ID);
   const previewWeaponRef = useRef<string>(AURA_ROSTER_BY_ID[DEFAULT_ROSTER_ID].defaultWeaponId ?? 'p90');
   const gfxRef = useRef<GraphicsQuality>('high');
+  const mutedRef = useRef<boolean>(false);
+  const sensRef = useRef<number>(1.0);
 
   const returnTimersRef = useRef<number[]>([]);
   const [bootState, setBootState] = useState<{ active: boolean; progress: number; status: string; returnToLobby?: boolean }>({
@@ -245,6 +247,31 @@ export function App() {
     }
     return detectTouchDevice() ? 'low' : 'high';
   });
+  const [muted, setMuted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('wz_muted') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [sensitivity, setSensitivity] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('wz_sens'));
+      if (Number.isFinite(v) && v >= 0.3 && v <= 2.5) return v;
+    } catch {
+      // ignore
+    }
+    return 1.0;
+  });
+  const [touchMode, setTouchMode] = useState<'auto' | 'on' | 'off'>(() => {
+    try {
+      const v = localStorage.getItem('wz_touch');
+      if (v === 'on' || v === 'off' || v === 'auto') return v;
+    } catch {
+      // ignore
+    }
+    return 'auto';
+  });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [hud, setHud] = useState<BrHudSnapshot>(DEFAULT_HUD);
@@ -262,6 +289,14 @@ export function App() {
   useEffect(() => {
     gfxRef.current = graphicsQuality;
   }, [graphicsQuality]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    sensRef.current = sensitivity;
+  }, [sensitivity]);
 
   // Dynamic viewport & fullscreen tracking (fixes mobile browser bar clipping + orientation rotation)
   useEffect(() => {
@@ -386,7 +421,6 @@ export function App() {
 
   /** Strict full teardown (Cancel / Exit / Return to Lobby / Fail): clears pending handshakes + 3D world. */
   const disposeMatchWorld = useCallback(() => {
-    quickSoloPendingRef.current = false;
     matchReadyResolverRef.current = null;
     if (payloadTimeoutRef.current !== null) {
       window.clearTimeout(payloadTimeoutRef.current);
@@ -455,10 +489,6 @@ export function App() {
           worldRef.current?.setIdentity(msg.youId);
           setCurrentRoom(msg.room);
           setEnded(null);
-          if (quickSoloPendingRef.current) {
-            quickSoloPendingRef.current = false;
-            net.send({ type: 'start_match' });
-          }
           break;
         case 'room_updated':
           setCurrentRoom(msg.room);
@@ -623,6 +653,8 @@ export function App() {
 
       worldRef.current = world;
       world.setGraphicsQuality(gfxRef.current);
+      world.setSensitivity(sensRef.current);
+      if (mutedRef.current) world.toggleMute();
       world.setRosterCharacter(rosterIdRef.current, previewWeaponRef.current);
       if (youIdRef.current) world.setIdentity(youIdRef.current);
 
@@ -686,6 +718,13 @@ export function App() {
     const nextW = def.defaultWeaponId ?? '';
     setPreviewWeaponId(nextW);
     worldRef.current?.setRosterCharacter(id, nextW);
+    netRef.current?.send({ type: 'update_lobby_loadout', rosterId: id, weaponId: nextW });
+  }, []);
+
+  const handlePreviewWeaponChange = useCallback((weaponId: string) => {
+    setPreviewWeaponId(weaponId);
+    worldRef.current?.setRosterCharacter(rosterIdRef.current, weaponId);
+    netRef.current?.send({ type: 'update_lobby_loadout', rosterId: rosterIdRef.current, weaponId });
   }, []);
 
   const handleGraphicsChange = useCallback((q: GraphicsQuality) => {
@@ -698,56 +737,53 @@ export function App() {
     worldRef.current?.setGraphicsQuality(q);
   }, []);
 
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('wz_muted', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    worldRef.current?.toggleMute();
+  }, []);
+
+  const handleSensitivityChange = useCallback((s: number) => {
+    const clamped = Math.max(0.3, Math.min(2.5, Math.round(s * 20) / 20));
+    setSensitivity(clamped);
+    try {
+      localStorage.setItem('wz_sens', String(clamped));
+    } catch {
+      // ignore
+    }
+    worldRef.current?.setSensitivity(clamped);
+  }, []);
+
+  const handleTouchModeChange = useCallback((nextMode: 'auto' | 'on' | 'off') => {
+    setTouchMode(nextMode);
+    try {
+      localStorage.setItem('wz_touch', nextMode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleCreateRoom = useCallback((opts: {
     name: string;
     playerName: string;
     maxPlayers: number;
-    botsCount: number;
+    serverType: ServerType;
+    password?: string;
     mode: MapMode;
     character: 'eldreda' | 'soldier';
+    rosterId: AuraRosterId;
+    weaponId: string;
   }) => {
     setErrorMsg(null);
     netRef.current?.send({ type: 'create_room', playerId: playerId || undefined, ...opts });
   }, [playerId]);
-
-  const handleQuickStart = useCallback((playerName: string, character: 'eldreda' | 'soldier', mode: MapMode) => {
-    const net = netRef.current;
-    const lifecycleCtrl = lifecycleRef.current;
-    if (!net || !lifecycleCtrl) return;
-
-    setErrorMsg(null);
-    lastLaunchParamsRef.current = { kind: 'quick', playerName, mode };
-    quickSoloPendingRef.current = true;
-
-    if (payloadTimeoutRef.current !== null) {
-      window.clearTimeout(payloadTimeoutRef.current);
-      payloadTimeoutRef.current = null;
-    }
-
-    const payloadPromise = new Promise<PendingMatchPayload>((resolve, reject) => {
-      matchReadyResolverRef.current = resolve;
-      payloadTimeoutRef.current = window.setTimeout(() => {
-        payloadTimeoutRef.current = null;
-        if (matchReadyResolverRef.current === resolve) {
-          matchReadyResolverRef.current = null;
-          reject(new Error('Game server did not respond in time. Please retry.'));
-        }
-      }, 25_000);
-    });
-
-    net.send({
-      type: 'create_room',
-      name: `${playerName}'s ${mode === 'explore' ? 'Explore' : mode === 'friendly' ? 'Friendly' : 'BR'}`,
-      playerName,
-      playerId: playerId || undefined,
-      maxPlayers: 8,
-      botsCount: mode === 'explore' ? 0 : 11,
-      mode,
-      character,
-    });
-
-    void runMatchLoadFlow(mode, payloadPromise);
-  }, [playerId, runMatchLoadFlow]);
 
   const handleHostStartMatch = useCallback((mode: MapMode) => {
     const net = netRef.current;
@@ -791,17 +827,31 @@ export function App() {
       handleCancelLoad();
       return;
     }
-    if (params.kind === 'host') {
-      handleHostStartMatch(params.mode);
-    } else {
-      handleQuickStart(params.playerName, AURA_ROSTER_BY_ID[rosterId].netCharacter, params.mode);
-    }
-  }, [handleCancelLoad, handleHostStartMatch, handleQuickStart, rosterId]);
+    handleHostStartMatch(params.mode);
+  }, [handleCancelLoad, handleHostStartMatch]);
 
-  const handleJoinRoom = useCallback((roomIdOrCode: string, playerName: string, character: 'eldreda' | 'soldier') => {
+  const handleJoinRoom = useCallback((
+    roomIdOrCode: string,
+    playerName: string,
+    character: 'eldreda' | 'soldier',
+    password?: string,
+  ) => {
     setErrorMsg(null);
-    netRef.current?.send({ type: 'join_room', roomIdOrCode, playerName, playerId: playerId || undefined, character });
+    netRef.current?.send({
+      type: 'join_room',
+      roomIdOrCode,
+      playerName,
+      playerId: playerId || undefined,
+      password,
+      character,
+      rosterId: rosterIdRef.current,
+      weaponId: previewWeaponRef.current,
+    });
   }, [playerId]);
+
+  const handleSetReady = useCallback((ready: boolean) => {
+    netRef.current?.send({ type: 'set_ready', ready });
+  }, []);
 
   const handleLeaveRoom = useCallback(() => {
     netRef.current?.send({ type: 'leave_room' });
@@ -843,6 +893,8 @@ export function App() {
   const showRotatePrompt = isTouchDevice && viewport.vw < viewport.vh && !portraitBypassed;
 
   void waitForMatchStarted;
+
+  const effectiveTouchDevice = touchMode === 'on' ? true : touchMode === 'off' ? false : isTouchDevice;
 
   return (
     <div className="relative w-[100dvw] h-[100dvh] overflow-hidden bg-zinc-950 flex items-center justify-center select-none">
@@ -905,19 +957,25 @@ export function App() {
               rosterId={rosterId}
               previewWeaponId={previewWeaponId}
               graphicsQuality={graphicsQuality}
+              muted={muted}
+              sensitivity={sensitivity}
+              touchMode={touchMode}
               isFullscreen={viewport.isFullscreen}
               onToggleFullscreen={handleToggleFullscreen}
               onSelectRoster={handleSelectRoster}
-              onPreviewWeaponChange={setPreviewWeaponId}
+              onPreviewWeaponChange={handlePreviewWeaponChange}
               onRegisterProfile={handleRegisterProfile}
               onSearchPlayers={handleSearchPlayers}
               onGraphicsChange={handleGraphicsChange}
+              onToggleMute={handleToggleMute}
+              onSensitivityChange={handleSensitivityChange}
+              onTouchModeChange={handleTouchModeChange}
               onRefreshRooms={() => netRef.current?.send({ type: 'list_rooms' })}
               onCreateRoom={handleCreateRoom}
               onJoinRoom={handleJoinRoom}
+              onSetReady={handleSetReady}
               onLeaveRoom={handleLeaveRoom}
               onStartMatch={handleHostStartMatch}
-              onQuickStart={handleQuickStart}
             />
           </div>
         )}
@@ -946,11 +1004,11 @@ export function App() {
         {showGameplayHud && (
           <BrHud
             hud={hud}
-            isTouchDevice={isTouchDevice}
+            isTouchDevice={effectiveTouchDevice}
             isFullscreen={viewport.isFullscreen}
             onToggleFullscreen={handleToggleFullscreen}
             onSelectSlot={(idx) => worldRef.current?.selectSlot(idx)}
-            onToggleMute={() => worldRef.current?.toggleMute()}
+            onToggleMute={handleToggleMute}
             onCycleGraphics={handleGraphicsChange}
             onOpenMap={() => { worldRef.current?.releasePointerLock(); setModal('map'); }}
             onOpenArmory={() => { worldRef.current?.releasePointerLock(); setModal('armory'); }}

@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Crosshair,
+  Globe,
   Lock,
   LogOut,
   Maximize2,
@@ -12,8 +13,13 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   Shield,
+  Sliders,
+  Smartphone,
   Users,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from 'lucide-react';
@@ -24,6 +30,7 @@ import type {
   PlayerProfileSummary,
   RoomFullSnapshot,
   RoomSummary,
+  ServerType,
 } from '../game/netTypes';
 import { AURA_ROSTER, AURA_ROSTER_BY_ID, type AuraRosterId } from '../game/roster';
 import {
@@ -47,6 +54,9 @@ interface LobbyOverlayProps {
   rosterId: AuraRosterId;
   previewWeaponId: string;
   graphicsQuality: GraphicsQuality;
+  muted?: boolean;
+  sensitivity?: number;
+  touchMode?: 'auto' | 'on' | 'off';
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   onSelectRoster: (id: AuraRosterId) => void;
@@ -54,26 +64,32 @@ interface LobbyOverlayProps {
   onRegisterProfile: (username: string) => void;
   onSearchPlayers: (query: string) => void;
   onGraphicsChange: (q: GraphicsQuality) => void;
+  onToggleMute?: () => void;
+  onSensitivityChange?: (s: number) => void;
+  onTouchModeChange?: (m: 'auto' | 'on' | 'off') => void;
   onRefreshRooms: () => void;
   onCreateRoom: (opts: {
     name: string;
     playerName: string;
     maxPlayers: number;
-    botsCount: number;
+    serverType: ServerType;
+    password?: string;
     mode: MapMode;
     character: 'eldreda' | 'soldier';
+    rosterId: AuraRosterId;
+    weaponId: string;
   }) => void;
-  onJoinRoom: (roomIdOrCode: string, playerName: string, character: 'eldreda' | 'soldier') => void;
+  onJoinRoom: (roomIdOrCode: string, playerName: string, character: 'eldreda' | 'soldier', password?: string) => void;
+  onSetReady: (ready: boolean) => void;
   onLeaveRoom: () => void;
   onStartMatch: (mode: MapMode) => void;
-  onQuickStart: (playerName: string, character: 'eldreda' | 'soldier', mode: MapMode) => void;
   onPlayClick?: () => void;
 }
 
 const MODE_INFO: Record<MapMode, { label: string; short: string; desc: string }> = {
-  islands_br: { label: 'Battle Royale', short: 'BR', desc: 'Shrinking zone · PvP & bots · Last alive wins' },
+  islands_br: { label: 'Battle Royale', short: 'BR', desc: 'Shrinking zone · Multiplayer PvP · Last alive wins' },
   friendly: { label: 'Friendly', short: 'FRIENDLY', desc: 'No friendly fire · Quick respawn · Squad play' },
-  explore: { label: 'Explore', short: 'EXPLORE', desc: 'Open island roam · Zero zone or bots' },
+  explore: { label: 'Explore', short: 'EXPLORE', desc: 'Open island roam · Zero zone or combat' },
 };
 
 const MAIN_LOBBY_BG = '/assets/aistudio/Gemini_Generated_Image_02881386556b82ad_b251ff2a.jpeg';
@@ -175,6 +191,9 @@ export function LobbyOverlay({
   rosterId,
   previewWeaponId,
   graphicsQuality,
+  muted = false,
+  sensitivity = 1.0,
+  touchMode = 'auto',
   isFullscreen = false,
   onToggleFullscreen,
   onSelectRoster,
@@ -182,32 +201,56 @@ export function LobbyOverlay({
   onRegisterProfile,
   onSearchPlayers,
   onGraphicsChange,
+  onToggleMute,
+  onSensitivityChange,
+  onTouchModeChange,
   onRefreshRooms,
   onCreateRoom,
   onJoinRoom,
+  onSetReady,
   onLeaveRoom,
   onStartMatch,
-  onQuickStart,
   onPlayClick,
 }: LobbyOverlayProps) {
   const [draftName, setDraftName] = useState(savedUsername || 'Player');
-  const [roomName, setRoomName] = useState('Aura Match');
-  const [maxPlayers, setMaxPlayers] = useState(8);
-  const [botsCount, setBotsCount] = useState(11);
+  const [roomName, setRoomName] = useState('Aura BR Server');
+  const [serverType, setServerType] = useState<ServerType>('public');
+  const [roomPassword, setRoomPassword] = useState('');
+  const [maxPlayers, setMaxPlayers] = useState(50);
   const [mode, setMode] = useState<MapMode>('islands_br');
   const [joinCode, setJoinCode] = useState('');
+  const [joinPassword, setJoinPassword] = useState('');
+  const [promptPwTarget, setPromptPwTarget] = useState<string | null>(null);
+  const [promptPwValue, setPromptPwValue] = useState('');
+  const [serverSearch, setServerSearch] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [gunFilter, setGunFilter] = useState<GunFilter>('all');
   const [activeView, setActiveView] = useState<'main' | 'characters' | 'weapons' | 'rooms'>('main');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [serverNotice, setServerNotice] = useState<string | null>(null);
   const [clickedBtn, setClickedBtn] = useState<string | null>(null);
   const [bgFailed, setBgFailed] = useState(false);
   const [btnFailed, setBtnFailed] = useState<Record<string, boolean>>({});
 
   const activeRoster = AURA_ROSTER_BY_ID[rosterId];
   const isHost = Boolean(currentRoom && youId && currentRoom.hostId === youId);
+  const myRoomMeta = currentRoom?.players.find((p) => p.id === youId) ?? null;
   const effectiveName = (usernameLocked ? savedUsername : draftName.trim()) || 'Player';
+  const joinedFriends = currentRoom ? currentRoom.players.filter((p) => p.id !== youId) : [];
+
+  const filteredRooms = rooms.filter((r) => {
+    const q = serverSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.name.toLowerCase().includes(q) ||
+      r.code.toLowerCase().includes(q) ||
+      r.hostName.toLowerCase().includes(q) ||
+      r.serverType.toLowerCase().includes(q) ||
+      (MODE_INFO[r.mode]?.short ?? r.mode).toLowerCase().includes(q)
+    );
+  });
 
   const filteredGuns = LOBBY_SHOWCASE_WEAPONS.filter(GUN_FILTER_MATCH[gunFilter]);
   const activeWeapon =
@@ -267,28 +310,71 @@ export function LobbyOverlay({
     onRegisterProfile(clean);
   };
 
+  const handleSwitchServerType = (nextType: ServerType) => {
+    setServerType(nextType);
+    if (nextType === 'private') {
+      setMaxPlayers((prev) => Math.min(16, Math.max(2, prev > 16 ? 8 : prev)));
+    } else {
+      setMaxPlayers((prev) => Math.max(10, prev < 10 ? 50 : prev));
+      setMode('islands_br');
+    }
+  };
+
   const handleCreate = () => {
     if (!usernameLocked && draftName.trim().length >= 2) {
       onRegisterProfile(draftName.trim());
     }
+    const clampedMax =
+      serverType === 'public'
+        ? Math.max(2, Math.min(100, maxPlayers))
+        : Math.max(2, Math.min(16, maxPlayers));
     onCreateRoom({
-      name: roomName.trim() || 'Aura Room',
+      name: roomName.trim() || (serverType === 'private' ? 'Private Room' : 'Public BR Server'),
       playerName: effectiveName,
-      maxPlayers,
-      botsCount: mode === 'explore' ? 0 : botsCount,
+      maxPlayers: clampedMax,
+      serverType,
+      password: serverType === 'private' ? roomPassword.trim() : undefined,
       mode,
       character: activeRoster.netCharacter,
+      rosterId,
+      weaponId: previewWeaponId,
     });
+    setServerNotice(null);
+    setActiveView('main');
+  };
+
+  const handleTryJoinRoom = (r: RoomSummary) => {
+    if (r.hasPassword) {
+      setPromptPwTarget(r.id);
+      setPromptPwValue('');
+      return;
+    }
+    onJoinRoom(r.id, effectiveName, activeRoster.netCharacter);
+    setActiveView('main');
+  };
+
+  const handleConfirmPasswordJoin = (roomId: string) => {
+    onJoinRoom(roomId, effectiveName, activeRoster.netCharacter, promptPwValue);
+    setPromptPwTarget(null);
+    setPromptPwValue('');
+    setActiveView('main');
   };
 
   const handleStart = () => {
     if (!usernameLocked && draftName.trim().length >= 2) {
       onRegisterProfile(draftName.trim());
     }
-    if (currentRoom && isHost && currentRoom.phase === 'lobby' && currentRoom.mode === mode) {
+    if (!currentRoom) {
+      // Never start a match directly! Player must create or join a server room first.
+      setServerNotice('Create or join a server first to start a match.');
+      onRefreshRooms();
+      setActiveView('rooms');
+      return;
+    }
+    if (isHost && currentRoom.phase === 'lobby') {
       onStartMatch(currentRoom.mode);
-    } else {
-      onQuickStart(effectiveName, activeRoster.netCharacter, mode);
+    } else if (!isHost && currentRoom.phase === 'lobby') {
+      onSetReady(!(myRoomMeta?.ready ?? true));
     }
   };
 
@@ -331,7 +417,7 @@ export function LobbyOverlay({
       {/* ==================== MAIN OPEN LOBBY (FIXED 1280x720) ==================== */}
       {activeView === 'main' && (
         <>
-          {/* Top-Right Utility Strip (fixed position, leaves top-left WATCH BOSS open) */}
+          {/* Top-Right Utility Strip (removed Rooms pill; added Settings button in right corner) */}
           <header className="absolute top-[16px] right-[24px] z-20 flex items-center gap-[10px]">
             {onToggleFullscreen && (
               <button
@@ -364,15 +450,6 @@ export function LobbyOverlay({
 
             <button
               type="button"
-              onClick={() => fireClick('open_rooms', () => setActiveView('rooms'))}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white whitespace-nowrap game-btn"
-            >
-              <Users className="w-3.5 h-3.5 text-lime-400" />
-              <span>{currentRoom ? `Room ${currentRoom.code}` : `Rooms (${rooms.length})`}</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => fireClick('safe_restart', triggerManualSafeRestart)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-black/55 hover:bg-red-700/80 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap game-btn"
               title="Safe Restart (reload if an image or object failed)"
@@ -384,20 +461,75 @@ export function LobbyOverlay({
             <span className="px-2.5 py-1.5 bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-medium text-zinc-200 whitespace-nowrap">
               {connected ? 'Online' : 'Syncing'}
             </span>
+
+            <button
+              type="button"
+              onClick={() => fireClick('open_settings', () => setSettingsOpen(true))}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-black/65 hover:bg-zinc-800 backdrop-blur-md border border-white/25 text-[11px] font-bold text-white whitespace-nowrap game-btn"
+              title="Settings"
+              aria-label="Open Settings"
+            >
+              <Settings className="w-3.5 h-3.5 text-lime-400" />
+              <span>Settings</span>
+            </button>
           </header>
 
-          {/* Fixed Center-Left Hero Character standing cleanly on the glowing asphalt pad */}
-          <div className="absolute left-[145px] bottom-[92px] w-[335px] h-[475px] z-10 pointer-events-none flex items-end justify-center">
-            <AuraCharacterSprite rosterId={rosterId} className="w-full h-full" />
+          {/* Local Hero Character + Joined Friends standing live in Lobby! */}
+          <div className="absolute left-[110px] bottom-[92px] z-10 pointer-events-none flex items-end gap-2">
+            {/* Local Player Hero */}
+            <div className="relative flex flex-col items-center">
+              <div className="w-[310px] h-[465px] flex items-end justify-center">
+                <AuraCharacterSprite rosterId={rosterId} className="w-full h-full" />
+              </div>
+              {currentRoom && (
+                <div className="mt-1 px-2.5 py-0.5 bg-black/75 border border-lime-400/70 text-[11px] font-bold text-white flex items-center gap-1.5 shadow">
+                  <span className="text-lime-400">{isHost ? 'HOST' : 'YOU'}</span>
+                  <span>{effectiveName}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Friends Joined to Server Room (rendered side-by-side in lobby!) */}
+            {joinedFriends.slice(0, 3).map((friend, idx) => {
+              const fRoster = AURA_ROSTER_BY_ID[friend.rosterId] ? friend.rosterId : 'nahiyan';
+              const fWeapon = friend.weaponId && WEAPON_BY_ID[friend.weaponId] ? WEAPON_BY_ID[friend.weaponId].name : AURA_ROSTER_BY_ID[fRoster].defaultWeaponLabel;
+              return (
+                <div
+                  key={friend.id}
+                  className="relative flex flex-col items-center"
+                  style={{ marginLeft: idx === 0 ? '-28px' : '-34px' }}
+                >
+                  <div className="w-[228px] h-[365px] flex items-end justify-center">
+                    <AuraCharacterSprite rosterId={fRoster} className="w-full h-full" />
+                  </div>
+                  <div className="mt-1 px-2 py-0.5 bg-black/78 border border-white/25 text-[10px] font-semibold text-white flex items-center gap-1.5 shadow whitespace-nowrap">
+                    <span className={friend.isHost ? 'text-amber-300 font-bold' : friend.ready ? 'text-lime-400 font-bold' : 'text-zinc-400'}>
+                      {friend.isHost ? 'HOST' : friend.ready ? 'READY' : 'WAIT'}
+                    </span>
+                    <span className="max-w-[92px] truncate">{friend.name}</span>
+                    <span className="text-zinc-400">· {fWeapon}</span>
+                  </div>
+                </div>
+              );
+            })}
+
+            {joinedFriends.length > 3 && (
+              <div className="mb-16 px-2.5 py-1 bg-black/75 border border-white/25 text-xs font-bold text-lime-400 shadow">
+                +{joinedFriends.length - 3} more in server
+              </div>
+            )}
           </div>
 
-          {/* Waiting Room Card (only when inside a multiplayer room) */}
+          {/* Waiting Room Card (when inside a server room) */}
           {currentRoom && (
-            <div className="absolute right-[24px] top-[72px] w-[245px] z-20 bg-black/72 backdrop-blur-md border border-white/18 p-3.5 space-y-2.5 shadow-2xl">
+            <div className="absolute right-[24px] top-[68px] w-[268px] z-20 bg-black/78 backdrop-blur-md border border-white/20 p-3.5 space-y-2.5 shadow-2xl">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-lime-400">
-                    {MODE_INFO[currentRoom.mode]?.short} Room
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-lime-400 flex items-center gap-1">
+                    {currentRoom.serverType === 'private' ? <Lock className="w-3 h-3 text-amber-300" /> : <Globe className="w-3 h-3 text-lime-400" />}
+                    <span>
+                      {currentRoom.serverType === 'private' ? 'Private' : 'Public'} · {MODE_INFO[currentRoom.mode]?.short}
+                    </span>
                   </div>
                   <div className="text-sm font-bold text-white truncate">{currentRoom.name}</div>
                 </div>
@@ -410,17 +542,51 @@ export function LobbyOverlay({
                   {copiedCode ? <Check className="w-3 h-3 text-lime-400" /> : <Copy className="w-3 h-3" />}
                 </button>
               </div>
-              <div className="text-xs text-zinc-300 tabular-nums">
-                {currentRoom.players.length}/{currentRoom.maxPlayers} players
-                {currentRoom.mode !== 'explore' ? ` · +${currentRoom.botsCount} bots` : ''}
+              <div className="text-xs text-zinc-300 tabular-nums flex items-center justify-between">
+                <span>{currentRoom.players.length}/{currentRoom.maxPlayers} players (0 bots)</span>
+                {currentRoom.hasPassword && <span className="text-[10px] text-amber-300 font-semibold">Protected</span>}
               </div>
-              <button
-                type="button"
-                onClick={() => fireClick('leave_room', onLeaveRoom)}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 bg-white/10 hover:bg-white/20 text-xs font-semibold text-white game-btn"
-              >
-                <LogOut className="w-3.5 h-3.5" /> Leave Room
-              </button>
+
+              <div className="max-h-24 overflow-y-auto wild-scroll space-y-1 border-y border-white/10 py-1.5">
+                {currentRoom.players.map((p) => (
+                  <div key={p.id} className="flex items-center justify-between text-[11px]">
+                    <span className="text-white truncate">{p.name}{p.id === youId ? ' (You)' : ''}</span>
+                    <span className={p.isHost ? 'text-amber-300 font-bold' : p.ready ? 'text-lime-400 font-semibold' : 'text-zinc-400'}>
+                      {p.isHost ? 'HOST' : p.ready ? 'READY' : 'WAIT'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex gap-2">
+                {isHost ? (
+                  <button
+                    type="button"
+                    onClick={() => fireClick('room_host_start', () => onStartMatch(currentRoom.mode))}
+                    className="flex-1 py-1.5 bg-lime-500 hover:bg-lime-400 text-zinc-950 text-xs font-extrabold uppercase tracking-wider game-btn"
+                  >
+                    Start Match
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => fireClick('toggle_ready', () => onSetReady(!(myRoomMeta?.ready ?? true)))}
+                    className={`flex-1 py-1.5 text-xs font-bold uppercase tracking-wider game-btn ${
+                      myRoomMeta?.ready ? 'bg-lime-500/90 text-zinc-950' : 'bg-amber-500 text-zinc-950'
+                    }`}
+                  >
+                    {myRoomMeta?.ready ? 'Ready ✓' : 'Set Ready'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => fireClick('leave_room', onLeaveRoom)}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-white/10 hover:bg-red-600/80 text-xs font-semibold text-white game-btn"
+                  title="Leave Server"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -556,11 +722,10 @@ export function LobbyOverlay({
 
             <button
               type="button"
-              aria-label={`Start ${MODE_INFO[mode].label}`}
-              disabled={Boolean(currentRoom && !isHost)}
+              aria-label={currentRoom ? (isHost ? `Start ${MODE_INFO[currentRoom.mode].label}` : 'Toggle Ready') : 'Open Server Browser'}
               onClick={() => fireClick('btn_start_match', handleStart)}
               onContextMenu={(e) => e.preventDefault()}
-              className={`relative w-[238px] h-[108px] bg-transparent border-0 p-0 disabled:opacity-55 game-btn game-surface-locked drop-shadow-[0_12px_26px_rgba(132,204,22,0.45)] ${
+              className={`relative w-[238px] h-[108px] bg-transparent border-0 p-0 game-btn game-surface-locked drop-shadow-[0_12px_26px_rgba(132,204,22,0.45)] ${
                 clickedBtn === 'btn_start_match' ? 'game-btn-clicked' : ''
               }`}
             >
@@ -580,7 +745,17 @@ export function LobbyOverlay({
                 />
               ) : (
                 <span className="w-full h-full flex items-center justify-center bg-lime-500 border-2 border-white text-zinc-950 font-bold text-2xl uppercase tracking-wider" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
-                  Start Match
+                  {currentRoom ? (isHost ? 'Start Match' : myRoomMeta?.ready ? 'Ready' : 'Not Ready') : 'Find Server'}
+                </span>
+              )}
+              {!currentRoom && (
+                <span className="absolute -top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-zinc-950/90 border border-lime-400/70 text-[10px] font-bold uppercase tracking-wider text-lime-400 whitespace-nowrap">
+                  Select Server First
+                </span>
+              )}
+              {currentRoom && !isHost && (
+                <span className="absolute -top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-zinc-950/90 border border-amber-400/70 text-[10px] font-bold uppercase tracking-wider text-amber-300 whitespace-nowrap">
+                  {myRoomMeta?.ready ? 'Ready · Waiting Host' : 'Tap to Ready'}
                 </span>
               )}
             </button>
@@ -910,18 +1085,26 @@ export function LobbyOverlay({
 
       {/* ==================== PROFILE & SERVER ROOMS MODAL ==================== */}
       {activeView === 'rooms' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center p-6">
-          <div className="w-[680px] max-h-[640px] overflow-y-auto wild-scroll bg-zinc-950/94 backdrop-blur-lg border border-white/20 p-5 space-y-5 shadow-2xl">
+        <div className="absolute inset-0 z-30 flex items-center justify-center p-5">
+          <div className="w-[740px] max-h-[660px] overflow-y-auto wild-scroll bg-zinc-950/95 backdrop-blur-lg border border-white/20 p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/12 pb-3">
-              <h2
-                className="text-2xl font-bold text-white"
-                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-              >
-                PROFILE & <span className="text-red-500">SERVER ROOMS</span>
-              </h2>
+              <div>
+                <h2
+                  className="text-2xl font-bold text-white leading-none"
+                  style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+                >
+                  SERVER <span className="text-red-500">BROWSER & ROOMS</span>
+                </h2>
+                <p className="text-[11px] text-zinc-400 mt-1">
+                  Zero bots · Create a Private Room (with password) or Public BR Server (up to 100 players).
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setActiveView('main')}
+                onClick={() => {
+                  setServerNotice(null);
+                  setActiveView('main');
+                }}
                 className="p-1.5 bg-white/10 hover:bg-white/20 text-white game-btn"
                 aria-label="Close rooms"
               >
@@ -929,7 +1112,13 @@ export function LobbyOverlay({
               </button>
             </div>
 
-            {/* Player Profile */}
+            {serverNotice && (
+              <div className="px-3 py-2 bg-amber-500/15 border border-amber-400/50 text-xs font-semibold text-amber-200">
+                {serverNotice}
+              </div>
+            )}
+
+            {/* Player Profile & Find Friend */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
@@ -971,10 +1160,9 @@ export function LobbyOverlay({
                 )}
               </div>
 
-              {/* Search Player */}
               <div className="space-y-2">
                 <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
-                  <Search className="w-3.5 h-3.5 text-lime-400" /> Find Player
+                  <Search className="w-3.5 h-3.5 text-lime-400" /> Find Friend by Name or ID
                 </span>
                 <div className="flex gap-2">
                   <input
@@ -984,7 +1172,7 @@ export function LobbyOverlay({
                       setSearchQuery(val);
                       if (val.trim().length >= 2) onSearchPlayers(val.trim());
                     }}
-                    placeholder="Player ID or name"
+                    placeholder="Friend ID or username"
                     className="flex-1 min-w-0 bg-white/8 border border-white/20 px-3 py-2 text-xs text-white focus:outline-none focus:border-lime-400"
                   />
                   <button
@@ -1006,8 +1194,14 @@ export function LobbyOverlay({
                             type="button"
                             onClick={() =>
                               fireClick(`join_${p.roomCode}`, () => {
-                                onJoinRoom(p.roomCode!, effectiveName, activeRoster.netCharacter);
-                                setActiveView('main');
+                                const matching = rooms.find((rm) => rm.code === p.roomCode);
+                                if (matching?.hasPassword) {
+                                  setPromptPwTarget(matching.id);
+                                  setPromptPwValue('');
+                                } else {
+                                  onJoinRoom(p.roomCode!, effectiveName, activeRoster.netCharacter);
+                                  setActiveView('main');
+                                }
                               })
                             }
                             className="px-2 py-0.5 bg-red-600 text-white text-[10px] font-bold game-btn"
@@ -1022,99 +1216,215 @@ export function LobbyOverlay({
               </div>
             </div>
 
-            {/* Create Room */}
+            {/* Create Server (Private Nearby w/ Password OR Public BR w/ Player Quantity) */}
             <div className="border-t border-white/12 pt-4 space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wider text-lime-400">Create Squad Room</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-lime-400">
+                  Create Server Room (No Bots)
+                </span>
+                <div className="flex items-center gap-1 bg-white/8 border border-white/15 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => fireClick('srv_public', () => handleSwitchServerType('public'))}
+                    className={`inline-flex items-center gap-1 px-3 py-1 text-[11px] font-bold game-btn ${
+                      serverType === 'public' ? 'bg-lime-500 text-zinc-950' : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <Globe className="w-3 h-3" /> Public BR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fireClick('srv_private', () => handleSwitchServerType('private'))}
+                    className={`inline-flex items-center gap-1 px-3 py-1 text-[11px] font-bold game-btn ${
+                      serverType === 'private' ? 'bg-amber-400 text-zinc-950' : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" /> Private (Nearby)
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-3 gap-3 items-end">
-                <input
-                  value={roomName}
-                  onChange={(e) => setRoomName(e.target.value)}
-                  maxLength={28}
-                  placeholder="Room name"
-                  className="bg-white/8 border border-white/20 px-3 py-2 text-xs text-white focus:outline-none focus:border-red-500"
-                />
-                <label className="text-[11px] font-mono text-zinc-300 block">
-                  <span>Max {maxPlayers}</span>
+                <label className="text-[11px] text-zinc-300 space-y-1 block">
+                  <span>Server Name</span>
+                  <input
+                    value={roomName}
+                    onChange={(e) => setRoomName(e.target.value)}
+                    maxLength={28}
+                    placeholder="Type server name"
+                    className="w-full bg-white/8 border border-white/20 px-3 py-2 text-xs text-white focus:outline-none focus:border-red-500"
+                  />
+                </label>
+
+                <div className="text-[11px] text-zinc-300 space-y-1">
+                  <span>Map Mode</span>
+                  <div className="flex bg-white/8 border border-white/15 p-0.5 gap-0.5">
+                    {(['islands_br', 'friendly', 'explore'] as MapMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => fireClick(`rm_mode_${m}`, () => setMode(m))}
+                        className={`flex-1 py-1.5 text-[10px] font-bold game-btn ${
+                          mode === m ? 'bg-red-600 text-white' : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {MODE_INFO[m].short}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {serverType === 'private' ? (
+                  <label className="text-[11px] text-zinc-300 space-y-1 block">
+                    <span>Password (Optional)</span>
+                    <input
+                      type="text"
+                      value={roomPassword}
+                      onChange={(e) => setRoomPassword(e.target.value)}
+                      maxLength={24}
+                      placeholder="Leave empty or set password"
+                      className="w-full bg-white/8 border border-amber-400/40 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </label>
+                ) : (
+                  <div className="text-[11px] text-zinc-300 space-y-1">
+                    <div className="flex items-center justify-between font-mono">
+                      <span>Player Qty</span>
+                      <span className="text-lime-400 font-bold">{maxPlayers} max</span>
+                    </div>
+                    <div className="flex gap-1">
+                      {[10, 20, 32, 50, 100].map((qty) => (
+                        <button
+                          key={qty}
+                          type="button"
+                          onClick={() => setMaxPlayers(qty)}
+                          className={`flex-1 py-1.5 text-[10px] font-mono font-bold border game-btn ${
+                            maxPlayers === qty
+                              ? 'bg-lime-500 text-zinc-950 border-white'
+                              : 'bg-white/8 text-zinc-200 border-white/15 hover:border-white/40'
+                          }`}
+                        >
+                          {qty}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-4 pt-1">
+                <label className="flex-1 flex items-center gap-3 text-[11px] font-mono text-zinc-300">
+                  <span className="whitespace-nowrap">Players: {maxPlayers}</span>
                   <input
                     type="range"
                     min={2}
-                    max={16}
+                    max={serverType === 'public' ? 100 : 16}
                     value={maxPlayers}
                     onChange={(e) => setMaxPlayers(Number(e.target.value))}
-                    className="w-full accent-red-600"
+                    className="flex-1 accent-red-600"
                   />
                 </label>
-                <label className="text-[11px] font-mono text-zinc-300 block">
-                  <span>{mode === 'explore' ? 'Bots 0' : `Bots ${botsCount}`}</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={16}
-                    disabled={mode === 'explore'}
-                    value={mode === 'explore' ? 0 : botsCount}
-                    onChange={(e) => setBotsCount(Number(e.target.value))}
-                    className="w-full accent-lime-500"
-                  />
-                </label>
+
+                <button
+                  type="button"
+                  disabled={!connected}
+                  onClick={() => fireClick('create_room', handleCreate)}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white text-xs font-bold game-btn"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Create {serverType === 'private' ? 'Private Room' : 'Public BR Server'}
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={!connected}
-                onClick={() =>
-                  fireClick('create_room', () => {
-                    handleCreate();
-                    setActiveView('main');
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-5 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white text-xs font-bold game-btn"
-              >
-                <Plus className="w-3.5 h-3.5" /> Create Room
-              </button>
             </div>
 
-            {/* Live Rooms & Join by Code */}
+            {/* Live Servers & Search Filter */}
             <div className="border-t border-white/12 pt-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-200">Open Rooms ({rooms.length})</span>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-zinc-200 shrink-0 inline-flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-lime-400" /> Live Servers ({filteredRooms.length})
+                </span>
+                <div className="flex-1 relative">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    value={serverSearch}
+                    onChange={(e) => setServerSearch(e.target.value)}
+                    placeholder="Type server name, code, host, or BR/Private..."
+                    className="w-full bg-white/8 border border-white/20 pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-lime-400"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => fireClick('refresh_rooms', onRefreshRooms)}
-                  className="p-1 text-zinc-300 hover:text-white game-btn"
-                  title="Refresh"
+                  className="p-1.5 bg-white/8 hover:bg-white/15 border border-white/15 text-zinc-200 hover:text-white game-btn"
+                  title="Refresh Servers"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
-              {rooms.length === 0 ? (
+
+              {filteredRooms.length === 0 ? (
                 <p className="text-xs text-zinc-400 border border-dashed border-white/15 p-3 text-center">
-                  No open rooms right now. Create one or hit Start Match.
+                  {rooms.length === 0
+                    ? 'No live servers yet. Create a Private or Public BR server above.'
+                    : 'No servers match your search.'}
                 </p>
               ) : (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto wild-scroll">
-                  {rooms.map((r) => (
-                    <div
-                      key={r.id}
-                      className="flex items-center justify-between bg-white/8 border border-white/12 px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-white truncate">{r.name}</div>
-                        <div className="text-[11px] font-mono text-zinc-400 tabular-nums">
-                          {r.code} · {MODE_INFO[r.mode]?.short ?? r.mode} · {r.players}/{r.maxPlayers}
+                <div className="space-y-1.5 max-h-40 overflow-y-auto wild-scroll">
+                  {filteredRooms.map((r) => (
+                    <div key={r.id} className="bg-white/8 border border-white/12 px-3 py-2 text-xs space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                            {r.serverType === 'private' ? (
+                              <Lock className="w-3 h-3 text-amber-300 shrink-0" />
+                            ) : (
+                              <Globe className="w-3 h-3 text-lime-400 shrink-0" />
+                            )}
+                            <span className="truncate">{r.name}</span>
+                            {r.hasPassword && (
+                              <span className="px-1.5 py-0.5 bg-amber-500/20 border border-amber-400/40 text-[9px] font-bold text-amber-300">
+                                PASSWORD
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-zinc-400 tabular-nums mt-0.5">
+                            {r.code} · {r.serverType === 'private' ? 'PRIVATE' : 'PUBLIC BR'} · {MODE_INFO[r.mode]?.short ?? r.mode} · {r.players}/{r.maxPlayers} · Host: {r.hostName}
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          disabled={(r.phase !== 'lobby' && r.mode === 'islands_br') || r.players >= r.maxPlayers}
+                          onClick={() => fireClick(`join_r_${r.id}`, () => handleTryJoinRoom(r))}
+                          className="px-3 py-1 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white text-xs font-bold game-btn shrink-0"
+                        >
+                          {r.phase !== 'lobby' && r.mode === 'islands_br' ? 'In Match' : 'Join'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={r.phase !== 'lobby' || r.players >= r.maxPlayers}
-                        onClick={() =>
-                          fireClick(`join_r_${r.id}`, () => {
-                            onJoinRoom(r.id, effectiveName, activeRoster.netCharacter);
-                            setActiveView('main');
-                          })
-                        }
-                        className="px-3 py-1 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white text-xs font-bold game-btn"
-                      >
-                        Join
-                      </button>
+
+                      {promptPwTarget === r.id && (
+                        <div className="flex gap-2 pt-1 border-t border-white/10">
+                          <input
+                            type="password"
+                            value={promptPwValue}
+                            onChange={(e) => setPromptPwValue(e.target.value)}
+                            placeholder="Enter room password"
+                            className="flex-1 bg-black/60 border border-amber-400/50 px-2.5 py-1 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => fireClick(`pw_go_${r.id}`, () => handleConfirmPasswordJoin(r.id))}
+                            className="px-3 py-1 bg-lime-500 hover:bg-lime-400 text-zinc-950 text-xs font-bold game-btn"
+                          >
+                            Enter
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPromptPwTarget(null)}
+                            className="px-2 py-1 bg-white/10 text-zinc-300 text-xs game-btn"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1124,25 +1434,161 @@ export function LobbyOverlay({
                 <input
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                  placeholder="Enter room code"
+                  placeholder="Room code"
                   maxLength={8}
-                  className="flex-1 bg-white/8 border border-white/20 px-3 py-2 text-xs font-mono uppercase tracking-wider text-white focus:outline-none focus:border-red-500"
+                  className="w-36 bg-white/8 border border-white/20 px-3 py-2 text-xs font-mono uppercase tracking-wider text-white focus:outline-none focus:border-red-500"
+                />
+                <input
+                  type="password"
+                  value={joinPassword}
+                  onChange={(e) => setJoinPassword(e.target.value)}
+                  placeholder="Password (if Private)"
+                  maxLength={24}
+                  className="flex-1 bg-white/8 border border-white/20 px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
                 />
                 <button
                   type="button"
                   disabled={!connected || joinCode.trim().length < 3}
                   onClick={() =>
                     fireClick('join_code', () => {
-                      onJoinRoom(joinCode.trim(), effectiveName, activeRoster.netCharacter);
+                      onJoinRoom(joinCode.trim(), effectiveName, activeRoster.netCharacter, joinPassword.trim() || undefined);
                       setActiveView('main');
                     })
                   }
                   className="px-4 bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white text-xs font-semibold game-btn"
                 >
-                  Join Code
+                  Join Server
                 </button>
               </div>
               {errorMsg && <p className="text-xs text-red-400 font-medium">{errorMsg}</p>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TOP-RIGHT SETTINGS MODAL ==================== */}
+      {settingsOpen && (
+        <div className="absolute inset-0 z-40 bg-black/72 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="w-[460px] bg-zinc-950/96 border border-white/22 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/12 pb-3">
+              <h2
+                className="text-2xl font-bold text-white inline-flex items-center gap-2"
+                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
+              >
+                <Sliders className="w-5 h-5 text-lime-400" />
+                GAME <span className="text-red-500">SETTINGS</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="p-1.5 bg-white/10 hover:bg-white/20 text-white game-btn"
+                aria-label="Close settings"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              {/* Graphics Quality */}
+              <div className="flex items-center justify-between gap-3 bg-white/6 border border-white/12 p-3">
+                <div>
+                  <div className="font-bold text-white">Graphics Quality</div>
+                  <div className="text-[11px] text-zinc-400">Adjust shadow & foliage detail for your device</div>
+                </div>
+                <div className="flex bg-black/60 border border-white/15 p-0.5 gap-0.5">
+                  {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => fireClick(`set_gfx_${q}`, () => onGraphicsChange(q))}
+                      className={`px-2.5 py-1 text-[11px] font-bold game-btn ${
+                        graphicsQuality === q ? 'bg-red-600 text-white' : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {q === 'low' ? 'Low' : q === 'medium' ? 'Med' : 'High'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Sound Audio */}
+              <div className="flex items-center justify-between gap-3 bg-white/6 border border-white/12 p-3">
+                <div>
+                  <div className="font-bold text-white">Master Audio</div>
+                  <div className="text-[11px] text-zinc-400">Gunfire, footsteps, engines, and lobby clicks</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fireClick('set_mute', () => onToggleMute?.())}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-bold text-[11px] border game-btn ${
+                    muted
+                      ? 'bg-zinc-800 border-white/20 text-zinc-300'
+                      : 'bg-lime-500 border-white text-zinc-950'
+                  }`}
+                >
+                  {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  <span>{muted ? 'Muted' : 'Sound On'}</span>
+                </button>
+              </div>
+
+              {/* Camera Look Sensitivity */}
+              <div className="bg-white/6 border border-white/12 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-white">Aim & Look Sensitivity</span>
+                  <span className="font-mono font-bold text-lime-400">{sensitivity.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={2.2}
+                  step={0.05}
+                  value={sensitivity}
+                  onChange={(e) => onSensitivityChange?.(Number(e.target.value))}
+                  className="w-full accent-red-600"
+                />
+              </div>
+
+              {/* Mobile On-Screen Buttons */}
+              <div className="flex items-center justify-between gap-3 bg-white/6 border border-white/12 p-3">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-lime-400 shrink-0" />
+                  <div>
+                    <div className="font-bold text-white">Mobile Buttons</div>
+                    <div className="text-[11px] text-zinc-400">On-screen joystick, sit, lay, fire & jump</div>
+                  </div>
+                </div>
+                <div className="flex bg-black/60 border border-white/15 p-0.5 gap-0.5">
+                  {(['auto', 'on', 'off'] as const).map((tm) => (
+                    <button
+                      key={tm}
+                      type="button"
+                      onClick={() => fireClick(`set_touch_${tm}`, () => onTouchModeChange?.(tm))}
+                      className={`px-2.5 py-1 text-[11px] font-bold uppercase game-btn ${
+                        touchMode === tm ? 'bg-red-600 text-white' : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {tm}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-white/12">
+              <button
+                type="button"
+                onClick={() => fireClick('set_restart', triggerManualSafeRestart)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-red-700/80 text-amber-300 font-semibold text-xs game-btn"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Safe Restart Game
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="px-5 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs game-btn"
+              >
+                Done
+              </button>
             </div>
           </div>
         </div>

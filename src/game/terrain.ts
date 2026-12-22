@@ -68,9 +68,28 @@ export const ISLAND_DEFS: IslandMeta[] = [
   { id: 'sw_atoll', name: 'Coral Atoll', x: -292, z: 268, radius: 92, color: '#5a8046' },
   { id: 'nw_camp', name: 'Emerald Camp Island', x: -318, z: -252, radius: 106, color: '#3a6f47' },
   { id: 'ne_concrete', name: 'Ironhaven Concrete District', x: 334, z: -278, radius: 108, color: '#6f7378' },
+  { id: 'se_housetown', name: 'House Town Island', x: 288, z: 272, radius: 114, color: '#5b8245' },
 ];
 
-/** Single source of truth for EVERY abandoned house & extra-flat building pad across all 5 islands. */
+export const HOUSE_TOWN_LANDMARK = {
+  id: 'town_center_se',
+  x: 288,
+  z: 272,
+  rotY: 0.78,
+  padY: 4.6,
+  padRadius: 46,
+};
+
+export const TRAIN_STATION_SITE = {
+  id: 'train_station_se',
+  x: 238,
+  z: 306,
+  rotY: 0.78,
+  padY: 4.6,
+  padRadius: 24,
+};
+
+/** Single source of truth for EVERY abandoned house & extra-flat building pad across all islands. */
 export const HOUSE_SITES: HouseSiteDef[] = [
   // Mainland Oakhaven Compound (extra-flat town)
   { id: 'h_oak_1', x: -64, z: -18, rotY: 0.15, padY: 4.5, padRadius: 24 },
@@ -91,12 +110,17 @@ export const HOUSE_SITES: HouseSiteDef[] = [
   // South-West Coral Atoll
   { id: 'h_atoll_1', x: -280, z: 254, rotY: 0.75, padY: 4.2, padRadius: 24 },
   { id: 'h_atoll_2', x: -316, z: 280, rotY: -0.85, padY: 4.2, padRadius: 22 },
-  // New 5th Island: NW Emerald Camp Base
+  // NW Emerald Camp Base
   { id: 'h_camp_1', x: -312, z: -232, rotY: 0.25, padY: 4.6, padRadius: 26 },
   { id: 'h_camp_2', x: -348, z: -262, rotY: -1.2, padY: 4.6, padRadius: 24 },
+  // House Town Side Island (7th Island - Residential Town & American Houses)
+  { id: 'h_town_1', x: 254, z: 226, rotY: 0.78, padY: 4.6, padRadius: 22 },
+  { id: 'h_town_2', x: 332, z: 238, rotY: -0.82, padY: 4.6, padRadius: 22 },
+  { id: 'h_town_3', x: 334, z: 318, rotY: -2.35, padY: 4.6, padRadius: 22 },
+  { id: 'h_town_4', x: 274, z: 334, rotY: 2.25, padY: 4.6, padRadius: 22 },
 ];
 
-/** Camp Tent Sites across all 5 islands (with flat pads & solid colliders). */
+/** Camp Tent Sites across all islands (with flat pads & solid colliders). */
 export const CAMP_TENT_SITES: CampTentSiteDef[] = [
   // Mainland Spawn Clearing Camp
   { id: 't_main_1', x: -18, z: 76, rotY: 0.4, padY: 4.1, variant: 'olive' },
@@ -116,6 +140,9 @@ export const CAMP_TENT_SITES: CampTentSiteDef[] = [
   // Coral Atoll Beach Camp
   { id: 't_atoll_1', x: -262, z: 274, rotY: -0.4, padY: 4.2, variant: 'blue' },
   { id: 't_atoll_2', x: -296, z: 234, rotY: 1.5, padY: 4.2, variant: 'orange' },
+  // House Town Outskirts Camp
+  { id: 't_town_1', x: 222, z: 256, rotY: 0.5, padY: 4.6, variant: 'blue' },
+  { id: 't_town_2', x: 356, z: 278, rotY: -1.2, padY: 4.6, variant: 'orange' },
 ];
 
 export const WATER_TANK_SITES: Array<{ x: number; z: number; rotY: number }> = [
@@ -125,6 +152,7 @@ export const WATER_TANK_SITES: Array<{ x: number; z: number; rotY: number }> = [
   { x: -4, z: -306, rotY: 0.8 },
   { x: -292, z: 244, rotY: 2.0 },
   { x: -304, z: -252, rotY: 0.6 },
+  { x: 312, z: 214, rotY: 0.9 },
 ];
 
 export const TANK_COVER_SITES: Array<{ x: number; z: number; rotY: number }> = [
@@ -135,6 +163,7 @@ export const TANK_COVER_SITES: Array<{ x: number; z: number; rotY: number }> = [
   { x: -10, z: -286, rotY: 0.2 },
   { x: -268, z: 256, rotY: -0.6 },
   { x: -288, z: -234, rotY: 0.9 },
+  { x: 216, z: 226, rotY: 0.78 },
 ];
 
 export const CONCRETE_BUILDING_SITES: ConcreteBuildingSiteDef[] = [
@@ -144,9 +173,10 @@ export const CONCRETE_BUILDING_SITES: ConcreteBuildingSiteDef[] = [
   { id: 'cb_ne_3', x: 368, z: -272, rotY: 1.58, padY: 4.8, padRadius: 24, variant: 2 },
   { id: 'cb_ne_4', x: 318, z: -308, rotY: 0.05, padY: 4.8, padRadius: 24, variant: 1 },
   { id: 'cb_ne_5', x: 364, z: -314, rotY: -0.65, padY: 4.8, padRadius: 24, variant: 0 },
-  // Extra Concrete Landmarks on Mainland & Arid Depot
+  // Extra Concrete Landmarks on Mainland, Arid Depot & House Town
   { id: 'cb_main_1', x: 76, z: -8, rotY: -0.25, padY: 4.5, padRadius: 22, variant: 2 },
   { id: 'cb_arid_1', x: 340, z: 46, rotY: 0.15, padY: 4.8, padRadius: 22, variant: 0 },
+  { id: 'cb_town_1', x: 356, z: 256, rotY: -0.78, padY: 4.6, padRadius: 22, variant: 1 },
 ];
 
 export const BRIDGE_DEFS: BridgeDef[] = [
@@ -155,6 +185,7 @@ export const BRIDGE_DEFS: BridgeDef[] = [
   { id: 'bridge_sw_atoll', name: 'Coral Crossing', x1: -116, z1: 112, x2: -222, z2: 204, width: 12.0, deckY: 4.2 },
   { id: 'bridge_nw_camp', name: 'Timber Span', x1: -118, z1: -98, x2: -238, z2: -194, width: 13.0, deckY: 4.6 },
   { id: 'bridge_ne_concrete', name: 'Iron Span', x1: 112, z1: -88, x2: 248, z2: -206, width: 13.5, deckY: 4.8 },
+  { id: 'bridge_se_housetown', name: 'Harbor Town Bridge', x1: 104, z1: 92, x2: 208, z2: 196, width: 13.5, deckY: 4.6 },
 ];
 
 export const ROAD_SEGMENTS: RoadSegment[] = [
@@ -189,6 +220,10 @@ export const ROAD_SEGMENTS: RoadSegment[] = [
   { x1: 248, z1: -206, x2: 334, z2: -278, width: 11.2 },
   { x1: 334, z1: -278, x2: 392, z2: -324, width: 10.0 },
   { x1: 294, z1: -288, x2: 378, z2: -248, width: 9.6 },
+  // 7th Island: SE House Town Island approach & avenues
+  { x1: 80, z1: 92, x2: 104, z2: 92, width: 10.5 },
+  { x1: 208, z1: 196, x2: 352, z2: 336, width: 10.8 },
+  { x1: 234, z1: 318, x2: 344, z2: 214, width: 9.8 },
 ];
 
 export function hash2D(x: number, z: number): number {
@@ -299,8 +334,8 @@ export function riverCenterX(z: number): number {
 }
 
 /**
- * Massive 1480m × 1480m smooth, flat-friendly 5-island terrain heightfield.
- * Every house pad, camp tent pad, & road corridor is flattened smoothly.
+ * Massive 1480m × 1480m smooth, flat-friendly 7-island terrain heightfield.
+ * Every house pad, camp tent pad, town plaza, & road corridor is flattened smoothly.
  */
 export function groundHeightAt(x: number, z: number): number {
   const coastNoise = (fbm(x * 0.01 + 4.1, z * 0.01 - 2.3, 2) - 0.5) * 28;
@@ -326,11 +361,15 @@ export function groundHeightAt(x: number, z: number): number {
   const campR = Math.hypot((x + 318) * 0.96, (z + 252) * 0.96) + coastNoise * 0.6;
   const campMask = 1 - smoothstep(86, 132, campR);
 
-  // 6. NEW North-East Ironhaven Concrete District
+  // 6. North-East Ironhaven Concrete District
   const concreteR = Math.hypot((x - 334) * 0.94, (z + 278) * 0.94) + coastNoise * 0.55;
   const concreteMask = 1 - smoothstep(88, 134, concreteR);
 
-  const islandMask = Math.max(mainMask, iceMask, aridMask, atollMask, campMask, concreteMask);
+  // 7. South-East House Town Island (Residential Town & Train Station)
+  const housetownR = Math.hypot((x - 288) * 0.94, (z - 272) * 0.94) + coastNoise * 0.55;
+  const housetownMask = 1 - smoothstep(90, 138, housetownR);
+
+  const islandMask = Math.max(mainMask, iceMask, aridMask, atollMask, campMask, concreteMask, housetownMask);
 
   // Smooth playable plain around ~4.1m
   let h = -8.8 + islandMask * (11.7 + baseNoise * 2.5);
@@ -396,6 +435,16 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
+  // Extra-flat town center & train station pads on House Town Island
+  for (const pad of [HOUSE_TOWN_LANDMARK, TRAIN_STATION_SITE]) {
+    const d = Math.hypot(x - pad.x, z - pad.z);
+    if (d < pad.padRadius) {
+      const inner = pad.padRadius * 0.62;
+      const fb = 1 - smoothstep(inner, pad.padRadius, d);
+      h = h * (1 - fb) + pad.padY * fb;
+    }
+  }
+
   // Smooth outer ocean dropoff near rim
   const rimDrop = smoothstep(620, 755, Math.hypot(x, z)) * 14;
   h -= rimDrop;
@@ -446,6 +495,13 @@ export function biomeAt(x: number, z: number): BiomeType {
     return 'snow';
   }
 
+  // SE House Town Island (7th Island - lush suburban lawns & town avenues)
+  if (Math.hypot(x - 288, z - 272) < 130) {
+    if (h < WATER_LEVEL + 1.8) return 'beach';
+    if (slope > 0.6 || h > 10.5) return 'rock';
+    return isNearHouse(x, z, 15) || isNearConcreteBuilding(x, z, 17) ? 'rock' : h > 4.6 ? 'forest' : 'grass';
+  }
+
   // East Arid / Industrial Outpost Island
   if (x > 225 && z > -145) {
     if (slope > 0.55 || h > 10.5) return 'rock';
@@ -494,6 +550,7 @@ export function getZoneAt(
   isNight: boolean,
 ): { label: string; kind: 'safe' | 'wild' | 'danger' } {
   if (nearPlayerCampfire) return { label: 'Safe Camp', kind: 'safe' };
+  if (Math.hypot(x - 288, z - 272) < 128) return { label: 'House Town Island', kind: isNight ? 'danger' : 'wild' };
   if (Math.hypot(x - 334, z + 278) < 124) return { label: 'Ironhaven Concrete', kind: 'danger' };
   if (Math.hypot(x + 318, z + 252) < 120) return { label: 'Emerald Camp Island', kind: 'wild' };
   if (z < -230 && x > -185 && x < 200) return { label: 'Frostbite Ice Peaks', kind: 'danger' };

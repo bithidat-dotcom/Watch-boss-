@@ -1,3 +1,4 @@
+import type { AuraRosterId } from './roster';
 import type { AmmoType, ArmorLevel, HealDef } from './weapons';
 
 export type StanceType = 'stand' | 'sit' | 'lay' | 'roll' | 'jump' | 'swim' | 'drive';
@@ -30,6 +31,8 @@ export type MatchPhase = 'lobby' | 'playing' | 'ended';
 
 export type MapMode = 'islands_br' | 'friendly' | 'explore';
 
+export type ServerType = 'private' | 'public';
+
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export interface PlayerProfileSummary {
@@ -48,6 +51,8 @@ export interface RoomSummary {
   players: number;
   maxPlayers: number;
   botsCount: number;
+  serverType: ServerType;
+  hasPassword: boolean;
   phase: MatchPhase;
   mode: MapMode;
 }
@@ -59,6 +64,8 @@ export interface RoomPlayerMeta {
   ready: boolean;
   isHost: boolean;
   character: 'eldreda' | 'soldier';
+  rosterId: AuraRosterId;
+  weaponId: string;
   kills: number;
   alive: boolean;
 }
@@ -164,6 +171,8 @@ export interface RoomFullSnapshot {
   id: string;
   code: string;
   name: string;
+  serverType: ServerType;
+  hasPassword: boolean;
   phase: MatchPhase;
   mode: MapMode;
   maxPlayers: number;
@@ -191,8 +200,9 @@ export type ClientMsg =
   | { type: 'list_rooms' }
   | { type: 'register_profile'; playerId?: string; username: string }
   | { type: 'search_player'; query: string }
-  | { type: 'create_room'; name: string; playerName: string; playerId?: string; maxPlayers: number; botsCount: number; mode: MapMode; character: 'eldreda' | 'soldier' }
-  | { type: 'join_room'; roomIdOrCode: string; playerName: string; playerId?: string; character: 'eldreda' | 'soldier' }
+  | { type: 'create_room'; name: string; playerName: string; playerId?: string; maxPlayers: number; serverType: ServerType; password?: string; mode: MapMode; character: 'eldreda' | 'soldier'; rosterId?: AuraRosterId; weaponId?: string }
+  | { type: 'join_room'; roomIdOrCode: string; playerName: string; playerId?: string; password?: string; character: 'eldreda' | 'soldier'; rosterId?: AuraRosterId; weaponId?: string }
+  | { type: 'update_lobby_loadout'; rosterId: AuraRosterId; weaponId: string }
   | { type: 'leave_room' }
   | { type: 'set_ready'; ready: boolean }
   | { type: 'start_match' }

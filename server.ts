@@ -17,11 +17,13 @@ import type {
   RoomPlayerMeta,
   RoomSummary,
   ServerMsg,
+  ServerType,
   VehicleKind,
   VehicleNetState,
   ZoneState,
 } from './src/game/netTypes';
-import { CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, HOUSE_SITES, ROAD_SEGMENTS, WORLD_RADIUS, groundHeightAt, surfaceHeightAt } from './src/game/terrain';
+import { AURA_ROSTER_BY_ID, DEFAULT_ROSTER_ID, type AuraRosterId } from './src/game/roster';
+import { CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, HOUSE_SITES, ROAD_SEGMENTS, WORLD_RADIUS, surfaceHeightAt } from './src/game/terrain';
 import {
   AMMO_TYPES,
   HEAL_ITEMS,
@@ -57,28 +59,20 @@ interface ProfileRecord {
   lastSeen: number;
 }
 
-interface BotMemory {
-  goalX: number;
-  goalZ: number;
-  strafePhase: number;
-  fireCooldown: number;
-  retargetAt: number;
-}
-
 interface RoomInternal {
   id: string;
   code: string;
   name: string;
   hostId: string;
+  serverType: ServerType;
+  password: string;
   mode: MapMode;
   maxPlayers: number;
-  botsCount: number;
   phase: MatchPhase;
   createdAt: number;
   startedAt: number;
   players: Map<string, RoomPlayerMeta>;
   entities: Map<string, PlayerNetState>;
-  botMem: Map<string, BotMemory>;
   loot: Map<string, LootNetState>;
   vehicles: Map<string, VehicleNetState>;
   zone: ZoneState;
@@ -101,11 +95,12 @@ const ZONE_PHASES = [
   { waitSec: 10, shrinkSec: 14, radius: 0, dps: 28 },
 ];
 
-const BOT_NAMES = [
-  'Viper-07', 'Ghost_K9', 'Frostbite', 'NovaStrike', 'IronWolf', 'Echo_418',
-  'Kestrel', 'Atlas_BR', 'ZeroCool', 'Sable', 'Cinder', 'Riptide',
-  'Tarmac', 'Nomad_X', 'HawkEye', 'Obsidian',
-];
+function validateRosterId(raw: unknown): AuraRosterId {
+  if (typeof raw === 'string' && raw in AURA_ROSTER_BY_ID) {
+    return raw as AuraRosterId;
+  }
+  return DEFAULT_ROSTER_ID;
+}
 
 function sanitizeText(raw: unknown, fallback: string, maxLen: number): string {
   if (typeof raw !== 'string') return fallback;
@@ -273,6 +268,11 @@ function spawnVehiclesForRoom(room: RoomInternal): void {
     [21, 0.42, -2.2, true,  'chevy_cobalt',      0xdc2626],
     [22, 0.28, 2.0, false, 'chevy_silverado',   0x3f3f46],
     [22, 0.76, -2.0, true,  'chevy_optra',       0xf8fafc],
+    // SE House Town Island Avenues (segments 24..25)
+    [24, 0.35, 2.2, false, 'chevy_cobalt',      0x2563eb],
+    [24, 0.72, -2.2, true,  'chevy_tahoe',       0xf8fafc],
+    [25, 0.45, 2.0, false, 'chevy_silverado',   0x991b1b],
+    [25, 0.78, -2.0, true,  'chevy_optra',       0xd97706],
   ];
   roadPlacements.forEach(([segIdx, t, lat, rev, kind, color], i) => {
     const id = `v_${i + 1}`;
@@ -320,6 +320,10 @@ const FIXED_SPAWN_POINTS: Array<[number, number]> = [
   [-274, 248],  // SW Coral Atoll road
   [-296, -242], // NW Emerald Camp Island
   [334, -278],  // NE Ironhaven Concrete District
+  [288, 272],   // SE House Town Island center
+  [254, 240],   // SE House Town Island North-West avenue
+  [324, 304],   // SE House Town Island South-East avenue
+  [238, 300],   // SE House Town Train Station plaza
 ];
 
 function getSafeSpawnPoint(_room: RoomInternal, idx: number, isFirstPlayer = false): { x: number; y: number; z: number } {
@@ -336,17 +340,19 @@ function serializeRoom(room: RoomInternal): RoomFullSnapshot {
     id: room.id,
     code: room.code,
     name: room.name,
+    serverType: room.serverType,
+    hasPassword: room.password.length > 0,
     phase: room.phase,
     mode: room.mode,
     maxPlayers: room.maxPlayers,
-    botsCount: room.botsCount,
+    botsCount: 0,
     hostId: room.hostId,
     players: Array.from(room.players.values()),
     winnerId: room.winnerId,
     winnerName: room.winnerName,
     zone: { ...room.zone },
-    aliveCount: room.phase === 'lobby' ? room.players.size + room.botsCount : aliveCount,
-    totalCombatants: room.phase === 'lobby' ? room.players.size + room.botsCount : room.entities.size,
+    aliveCount: room.phase === 'lobby' ? room.players.size : aliveCount,
+    totalCombatants: room.phase === 'lobby' ? room.players.size : room.entities.size,
   };
 }
 
@@ -439,7 +445,9 @@ function listRoomSummaries(): RoomSummary[] {
       hostName: host?.name ?? 'Host',
       players: r.players.size,
       maxPlayers: r.maxPlayers,
-      botsCount: r.botsCount,
+      botsCount: 0,
+      serverType: r.serverType,
+      hasPassword: r.password.length > 0,
       phase: r.phase,
       mode: r.mode,
     });
@@ -513,7 +521,7 @@ function checkMatchEnd(room: RoomInternal): void {
   if (room.phase !== 'playing' || room.mode !== 'islands_br') return;
   const alive: PlayerNetState[] = [];
   for (const e of room.entities.values()) if (e.alive) alive.push(e);
-  if (alive.length <= 1) {
+  if (alive.length === 0 || (room.entities.size >= 2 && alive.length <= 1)) {
     room.phase = 'ended';
     const winner = alive[0] ?? null;
     room.winnerId = winner?.id ?? null;
@@ -547,7 +555,6 @@ function startMatchInRoom(room: RoomInternal): void {
   room.winnerName = null;
   room.deathOrder = [];
   room.entities.clear();
-  room.botMem.clear();
   room.zonePhaseIdx = 0;
   room.zone = createInitialZone(room.mode);
   room.zoneShrinkStartRadius = room.zone.currentRadius;
@@ -577,7 +584,7 @@ function startMatchInRoom(room: RoomInternal): void {
       vz: 0,
       stance: 'stand',
       anim: 'gun_hold',
-      weaponId: 'm416',
+      weaponId: pm.weaponId || 'm416',
       firing: false,
       reloading: false,
       hp: 100,
@@ -593,52 +600,6 @@ function startMatchInRoom(room: RoomInternal): void {
       vehicleId: null,
     });
     idx++;
-  }
-
-  const effectiveBots = room.mode === 'explore' ? 0 : room.botsCount;
-  for (let b = 0; b < effectiveBots; b++) {
-    const botId = `bot_${b + 1}`;
-    const sp = getSafeSpawnPoint(room, 4 + b, false);
-    const wChoice = WEAPONS[b % Math.min(18, WEAPONS.length)];
-    const lv = (b % 3 === 0 ? 2 : 1) as 1 | 2;
-    room.entities.set(botId, {
-      id: botId,
-      playerId: `BOT-${b + 1}`,
-      name: BOT_NAMES[b % BOT_NAMES.length] + (b >= BOT_NAMES.length ? `-${b}` : ''),
-      isBot: true,
-      character: b % 2 === 0 ? 'eldreda' : 'soldier',
-      x: sp.x,
-      y: sp.y,
-      z: sp.z,
-      yaw: Math.atan2(-sp.x, -sp.z),
-      pitch: 0,
-      vx: 0,
-      vz: 0,
-      stance: 'stand',
-      anim: 'run',
-      weaponId: wChoice.id,
-      firing: false,
-      reloading: false,
-      hp: 100,
-      maxHp: 100,
-      boost: 0,
-      vestLv: lv,
-      vestDur: VEST_ARMORS[lv].maxDurability,
-      helmetLv: lv,
-      helmetDur: HELMET_ARMORS[lv].maxDurability,
-      alive: true,
-      kills: 0,
-      damageDealt: 0,
-      vehicleId: null,
-    });
-    const goalAngle = (b / Math.max(1, effectiveBots)) * Math.PI * 2;
-    room.botMem.set(botId, {
-      goalX: room.zone.targetCenterX + Math.cos(goalAngle) * 55,
-      goalZ: room.zone.targetCenterZ + Math.sin(goalAngle) * 55,
-      strafePhase: goalAngle,
-      fireCooldown: 0.9 + (b % 4) * 0.3,
-      retargetAt: Date.now() + 4500 + (b % 4) * 1000,
-    });
   }
 
   broadcastRoom(room, {
@@ -713,11 +674,21 @@ function handleMessage(client: ConnectedClient, raw: string): void {
     case 'create_room': {
       removeClientFromRoom(client);
       const rec = upsertProfile(client, msg.playerId, msg.playerName);
-      const roomName = sanitizeText(msg.name, 'Island Match', 28);
-      const maxPlayers = Math.round(clampNum(msg.maxPlayers, 2, 16, 8));
+      const serverType: ServerType = msg.serverType === 'private' ? 'private' : 'public';
+      const roomName = sanitizeText(msg.name, serverType === 'private' ? 'Private Room' : 'Public BR Server', 28);
       const mode: MapMode = msg.mode === 'friendly' ? 'friendly' : msg.mode === 'explore' ? 'explore' : 'islands_br';
-      const botsCount = mode === 'explore' ? 0 : Math.round(clampNum(msg.botsCount, 0, 16, 9));
-      const character = msg.character === 'soldier' ? 'soldier' : 'eldreda';
+      const maxAllowed = serverType === 'public' ? 100 : 16;
+      const maxPlayers = Math.round(clampNum(msg.maxPlayers, 2, maxAllowed, serverType === 'public' ? 50 : 8));
+      const password =
+        serverType === 'private' && typeof msg.password === 'string'
+          ? msg.password.replace(/[\x00-\x1f]/g, '').trim().slice(0, 24)
+          : '';
+      const rosterId = validateRosterId(msg.rosterId);
+      const character = AURA_ROSTER_BY_ID[rosterId].netCharacter;
+      const weaponId =
+        typeof msg.weaponId === 'string' && WEAPON_BY_ID[msg.weaponId]
+          ? msg.weaponId
+          : AURA_ROSTER_BY_ID[rosterId].defaultWeaponId ?? '';
 
       const roomId = `r_${crypto.randomBytes(5).toString('hex')}`;
       const room: RoomInternal = {
@@ -725,15 +696,15 @@ function handleMessage(client: ConnectedClient, raw: string): void {
         code: makeRoomCode(),
         name: roomName,
         hostId: client.id,
+        serverType,
+        password,
         mode,
         maxPlayers,
-        botsCount,
         phase: 'lobby',
         createdAt: Date.now(),
         startedAt: 0,
         players: new Map(),
         entities: new Map(),
-        botMem: new Map(),
         loot: new Map(),
         vehicles: new Map(),
         zone: createInitialZone(mode),
@@ -753,6 +724,8 @@ function handleMessage(client: ConnectedClient, raw: string): void {
         ready: true,
         isHost: true,
         character,
+        rosterId,
+        weaponId,
         kills: 0,
         alive: true,
       });
@@ -765,15 +738,17 @@ function handleMessage(client: ConnectedClient, raw: string): void {
     }
 
     case 'join_room': {
-      removeClientFromRoom(client);
-      const rec = upsertProfile(client, msg.playerId, msg.playerName);
       const key = sanitizeText(msg.roomIdOrCode, '', 24);
-      const character = msg.character === 'soldier' ? 'soldier' : 'eldreda';
       const room = Array.from(rooms.values()).find(
         (r) => r.id === key || r.code.toUpperCase() === key.toUpperCase(),
       );
       if (!room) {
-        sendTo(client.ws, { type: 'error', message: 'Room not found. Check the room code.' });
+        sendTo(client.ws, { type: 'error', message: 'Server not found. Check the code or server list.' });
+        return;
+      }
+      const givenPw = typeof msg.password === 'string' ? msg.password.trim() : '';
+      if (room.password && givenPw !== room.password) {
+        sendTo(client.ws, { type: 'error', message: 'Wrong server password.' });
         return;
       }
       if (room.phase !== 'lobby' && room.mode === 'islands_br') {
@@ -781,9 +756,19 @@ function handleMessage(client: ConnectedClient, raw: string): void {
         return;
       }
       if (room.players.size >= room.maxPlayers) {
-        sendTo(client.ws, { type: 'error', message: 'Room is full.' });
+        sendTo(client.ws, { type: 'error', message: 'Server is full.' });
         return;
       }
+
+      removeClientFromRoom(client);
+      const rec = upsertProfile(client, msg.playerId, msg.playerName);
+      const rosterId = validateRosterId(msg.rosterId);
+      const character = AURA_ROSTER_BY_ID[rosterId].netCharacter;
+      const weaponId =
+        typeof msg.weaponId === 'string' && WEAPON_BY_ID[msg.weaponId]
+          ? msg.weaponId
+          : AURA_ROSTER_BY_ID[rosterId].defaultWeaponId ?? '';
+
       room.players.set(client.id, {
         id: client.id,
         playerId: rec.playerId,
@@ -791,6 +776,8 @@ function handleMessage(client: ConnectedClient, raw: string): void {
         ready: true,
         isHost: false,
         character,
+        rosterId,
+        weaponId,
         kills: 0,
         alive: true,
       });
@@ -807,7 +794,7 @@ function handleMessage(client: ConnectedClient, raw: string): void {
           isBot: false,
           character,
           x: sp.x, y: sp.y, z: sp.z, yaw: 0, pitch: 0, vx: 0, vz: 0,
-          stance: 'stand', anim: 'gun_hold', weaponId: 'm416', firing: false, reloading: false,
+          stance: 'stand', anim: 'gun_hold', weaponId: weaponId || 'm416', firing: false, reloading: false,
           hp: 100, maxHp: 100, boost: 0, vestLv: 1, vestDur: 200, helmetLv: 1, helmetDur: 90,
           alive: true, kills: 0, damageDealt: 0, vehicleId: null,
         });
@@ -820,6 +807,21 @@ function handleMessage(client: ConnectedClient, raw: string): void {
         });
       }
       broadcastRoomList();
+      return;
+    }
+
+    case 'update_lobby_loadout': {
+      if (!client.roomId) return;
+      const room = rooms.get(client.roomId);
+      const pm = room?.players.get(client.id);
+      if (!room || !pm) return;
+      pm.rosterId = validateRosterId(msg.rosterId);
+      pm.character = AURA_ROSTER_BY_ID[pm.rosterId].netCharacter;
+      pm.weaponId =
+        typeof msg.weaponId === 'string' && WEAPON_BY_ID[msg.weaponId]
+          ? msg.weaponId
+          : AURA_ROSTER_BY_ID[pm.rosterId].defaultWeaponId ?? '';
+      broadcastRoom(room, { type: 'room_updated', room: serializeRoom(room) });
       return;
     }
 
@@ -853,7 +855,6 @@ function handleMessage(client: ConnectedClient, raw: string): void {
       if (!room || room.hostId !== client.id) return;
       room.phase = 'lobby';
       room.entities.clear();
-      room.botMem.clear();
       for (const pm of room.players.values()) {
         pm.alive = true;
         pm.kills = 0;
@@ -1148,8 +1149,7 @@ function tickRoom(room: RoomInternal, dt: number): void {
     }
   }
 
-  // 2. Zone damage, Boost regen & Bot AI
-  const now = Date.now();
+  // 2. Zone damage & Boost regen (zero bots — real multiplayer players only!)
   const entitiesArr = Array.from(room.entities.values());
   for (const ent of entitiesArr) {
     if (!ent.alive) continue;
@@ -1166,100 +1166,6 @@ function tickRoom(room: RoomInternal, dt: number): void {
     if (ent.boost > 0) {
       ent.boost = Math.max(0, ent.boost - dt * 1.4);
       ent.hp = Math.min(ent.maxHp, ent.hp + dt * 1.8);
-    }
-
-    if (ent.isBot) {
-      const mem = room.botMem.get(ent.id);
-      if (!mem) continue;
-      let nearest: PlayerNetState | null = null;
-      let nearestD = 64;
-      for (const other of entitiesArr) {
-        if (!other.alive || other.id === ent.id) continue;
-        if (room.mode === 'friendly' && other.isBot) continue;
-        const d = Math.hypot(other.x - ent.x, other.z - ent.z);
-        if (d < nearestD) {
-          nearestD = d;
-          nearest = other;
-        }
-      }
-
-      const distFromZone = Math.hypot(ent.x - room.zone.centerX, ent.z - room.zone.centerZ);
-      if ((room.zone.enabled && distFromZone > room.zone.targetRadius * 0.86) || now > mem.retargetAt) {
-        const a = Math.random() * Math.PI * 2;
-        const rr = Math.random() * (room.zone.enabled ? Math.max(8, room.zone.targetRadius * 0.6) : 95);
-        mem.goalX = room.zone.targetCenterX + Math.cos(a) * rr;
-        mem.goalZ = room.zone.targetCenterZ + Math.sin(a) * rr;
-        mem.retargetAt = now + 4500 + Math.random() * 4500;
-      }
-
-      ent.firing = false;
-      if (nearest && nearestD < 48) {
-        const dx = nearest.x - ent.x;
-        const dz = nearest.z - ent.z;
-        ent.yaw = Math.atan2(-dx, -dz);
-        mem.strafePhase += dt * 1.6;
-        const moveX = (-dz / Math.max(0.1, nearestD)) * Math.sin(mem.strafePhase) * 3.4;
-        const moveZ = (dx / Math.max(0.1, nearestD)) * Math.sin(mem.strafePhase) * 3.4;
-        ent.x += moveX * dt;
-        ent.z += moveZ * dt;
-        ent.y = surfaceHeightAt(ent.x, ent.z);
-        ent.stance = Math.sin(mem.strafePhase * 0.5) > 0.65 ? 'sit' : 'stand';
-        ent.anim = ent.stance === 'sit' ? 'sit' : 'gunplay';
-
-        mem.fireCooldown -= dt;
-        if (mem.fireCooldown <= 0) {
-          const w = WEAPON_BY_ID[ent.weaponId] ?? WEAPONS[0];
-          mem.fireCooldown = w.category === 'bat' ? 1.1 : 0.6 + Math.random() * 0.6;
-          ent.firing = true;
-          broadcastRoom(room, {
-            type: 'shot_fx',
-            shooterId: ent.id,
-            weaponId: w.id,
-            ox: ent.x, oy: ent.y + 1.35, oz: ent.z,
-            dx: dx / Math.max(0.1, nearestD), dy: 0, dz: dz / Math.max(0.1, nearestD),
-          });
-          if (Math.random() < (nearestD < 22 ? 0.30 : 0.14)) {
-            const scaled = computeRangeScaledDamage(w, nearestD) * 0.38;
-            if (scaled > 0) {
-              const res = applyArmorDamage(scaled, false, nearest.vestLv, nearest.vestDur, nearest.helmetLv, nearest.helmetDur);
-              nearest.vestLv = res.newVestLv;
-              nearest.vestDur = res.newVestDur;
-              nearest.hp = Math.max(0, nearest.hp - res.hpLoss);
-              ent.damageDealt += res.hpLoss;
-              broadcastRoom(room, { type: 'blood_fx', x: nearest.x, y: nearest.y + 1.15, z: nearest.z, headshot: false });
-              if (!nearest.isBot) {
-                const tc = clients.get(nearest.id);
-                if (tc) {
-                  sendTo(tc.ws, {
-                    type: 'you_damaged',
-                    amount: res.hpLoss, byName: ent.name,
-                    vestLv: nearest.vestLv, vestDur: nearest.vestDur,
-                    helmetLv: nearest.helmetLv, helmetDur: nearest.helmetDur, hp: nearest.hp,
-                  });
-                }
-              }
-              if (nearest.hp <= 0) recordElimination(room, nearest, ent, w.name, false);
-            }
-          }
-        }
-      } else {
-        const gdx = mem.goalX - ent.x;
-        const gdz = mem.goalZ - ent.z;
-        const gd = Math.hypot(gdx, gdz);
-        if (gd > 2.5) {
-          const speed = room.zone.enabled && distFromZone > room.zone.currentRadius ? 6.6 : 4.6;
-          ent.x += (gdx / gd) * speed * dt;
-          ent.z += (gdz / gd) * speed * dt;
-          ent.yaw = Math.atan2(-gdx, -gdz);
-          ent.vx = (gdx / gd) * speed;
-          ent.vz = (gdz / gd) * speed;
-          ent.y = surfaceHeightAt(ent.x, ent.z);
-          ent.anim = groundHeightAt(ent.x, ent.z) < -0.1 ? 'swim' : speed > 5.5 ? 'fast_run' : 'run';
-          ent.stance = ent.anim === 'swim' ? 'swim' : 'stand';
-        } else {
-          ent.anim = 'idle';
-        }
-      }
     }
   }
 

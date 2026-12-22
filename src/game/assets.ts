@@ -49,12 +49,18 @@ export type LoadedAssetKey =
   | 'altChar'
   | 'streetAvenue'
   | 'concreteBuildings'
+  | 'houseTownCity'
+  | 'americanHouse'
+  | 'lowPolyBuilding'
+  | 'trainStation'
   | 'oakTrees'
   | 'treeAnimate'
   | 'weapons'
   | 'houseJp'
   | 'smallTree'
   | 'lowPolyTrees'
+  | 'lowPolyTreesAlt'
+  | 'grassPatch'
   | 'vehicles'
   | 'eldreda';
 
@@ -125,14 +131,26 @@ export interface LoadedGameAssets {
   altCharScene: THREE.Group | null;
   houseJpScene: THREE.Group | null;
   houseJpHalfExtents: { hx: number; hz: number };
+  americanHouseScene: THREE.Group | null;
+  lowPolyCityScene: THREE.Group | null;
+  lowPolyBuildingScene: THREE.Group | null;
+  trainStationScene: THREE.Group | null;
   treeAnimateScene: THREE.Group | null;
   treeAnimateClips: THREE.AnimationClip[];
   treeInstancedParts: TreePartBatch[];
   oakInstancedParts: TreePartBatch[];
   lowPolyTreeParts: TreePartBatch[];
+  treeLowPolyAltParts: TreePartBatch[];
   smallTreeScene: THREE.Group | null;
   tropicalPlantPart: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } | null;
+  grassLowPolyPart: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } | null;
+  simpleGrassGroundScene: THREE.Group | null;
+  grassyGroundPatchScene: THREE.Group | null;
+  planeWaterLowScene: THREE.Group | null;
   dubaiCloudsScene: THREE.Group | null;
+  dubaiCloudsAltScene: THREE.Group | null;
+  fluffyCloudScene: THREE.Group | null;
+  cloudTestScene: THREE.Group | null;
   concreteBuildings: ConcreteBuildingAsset[];
   streetAvenueScene: THREE.Group | null;
   waterTankScene: THREE.Group | null;
@@ -585,9 +603,19 @@ export function releaseCachedGameAssets(assets: LoadedGameAssets | null): void {
     disposeObjectTree(assets.eldredaScene);
     disposeObjectTree(assets.altCharScene);
     disposeObjectTree(assets.houseJpScene);
+    disposeObjectTree(assets.americanHouseScene);
+    disposeObjectTree(assets.lowPolyCityScene);
+    disposeObjectTree(assets.lowPolyBuildingScene);
+    disposeObjectTree(assets.trainStationScene);
     disposeObjectTree(assets.treeAnimateScene);
     disposeObjectTree(assets.smallTreeScene);
+    disposeObjectTree(assets.simpleGrassGroundScene);
+    disposeObjectTree(assets.grassyGroundPatchScene);
+    disposeObjectTree(assets.planeWaterLowScene);
     disposeObjectTree(assets.dubaiCloudsScene);
+    disposeObjectTree(assets.dubaiCloudsAltScene);
+    disposeObjectTree(assets.fluffyCloudScene);
+    disposeObjectTree(assets.cloudTestScene);
     disposeObjectTree(assets.streetAvenueScene);
     disposeObjectTree(assets.waterTankScene);
     disposeObjectTree(assets.fordTransitScene);
@@ -619,10 +647,20 @@ export function releaseCachedGameAssets(assets: LoadedGameAssets | null): void {
       part.mat.map?.dispose?.();
       part.mat.dispose?.();
     }
+    for (const part of assets.treeLowPolyAltParts) {
+      part.geo.dispose();
+      part.mat.map?.dispose?.();
+      part.mat.dispose?.();
+    }
     if (assets.tropicalPlantPart) {
       assets.tropicalPlantPart.geo.dispose();
       assets.tropicalPlantPart.mat.map?.dispose?.();
       assets.tropicalPlantPart.mat.dispose?.();
+    }
+    if (assets.grassLowPolyPart) {
+      assets.grassLowPolyPart.geo.dispose();
+      assets.grassLowPolyPart.mat.map?.dispose?.();
+      assets.grassLowPolyPart.mat.dispose?.();
     }
   }
   THREE.Cache.clear();
@@ -640,14 +678,26 @@ export function createEmptyGameAssets(): LoadedGameAssets {
     altCharScene: null,
     houseJpScene: null,
     houseJpHalfExtents: { hx: 4.8, hz: 4.8 },
+    americanHouseScene: null,
+    lowPolyCityScene: null,
+    lowPolyBuildingScene: null,
+    trainStationScene: null,
     treeAnimateScene: null,
     treeAnimateClips: [],
     treeInstancedParts: [],
     oakInstancedParts: [],
     lowPolyTreeParts: [],
+    treeLowPolyAltParts: [],
     smallTreeScene: null,
     tropicalPlantPart: null,
+    grassLowPolyPart: null,
+    simpleGrassGroundScene: null,
+    grassyGroundPatchScene: null,
+    planeWaterLowScene: null,
     dubaiCloudsScene: null,
+    dubaiCloudsAltScene: null,
+    fluffyCloudScene: null,
+    cloudTestScene: null,
     concreteBuildings: [],
     streetAvenueScene: null,
     waterTankScene: null,
@@ -751,7 +801,7 @@ export async function loadEssentialGameAssets(
   const gltfLoader = createConfiguredGltfLoader();
   THREE.Cache.enabled = true;
 
-  const total = lightweight ? 10 : 14;
+  const total = lightweight ? 15 : 21;
   let done = 0;
   const bump = (label: string) => {
     done++;
@@ -761,47 +811,62 @@ export async function loadEssentialGameAssets(
   // --- Fast Core Pack (always preloaded before 100% on BOTH mobile & desktop) ---
   const [
     cloudsGltf,
+    cloudsAltGltf,
+    fluffyCloudGltf,
+    cloudTestGltf,
     tropicalGltf,
     waterTankGltf,
     heraGltf,
     altCharGltf,
     lowPolyTreeGltf,
+    lowPolyTreeAltGltf,
+    lowPolyBuildingGltf,
     concreteGltf,
     optraGltf,
     cobaltGltf,
     trailblazerGltf,
   ] = await Promise.all([
     safeLoadGltf(gltfLoader, '/assets/dubai_clouds.glb', 'Sky clouds', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/dubai_clouds_alt.glb', 'Sky cloud layers', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/fluffy_cloud.glb', 'Fluffy clouds', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/cloud_test.glb', 'Cumulus clouds', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/tropical_plant.glb', 'Tropical foliage', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/water_tank.glb', 'Water tanks', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/hera_h6.glb', 'Island props', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/character_alt.glb', 'Island figure', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/tree_low_poly.glb', 'Island trees', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/tree_low_poly_alt.glb', 'Grove trees', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/bulding_low-polygon.glb', 'Town buildings', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/concrete_buildings.glb', 'District buildings', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/chevrolet_optra.glb', 'Chevrolet Optra', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/chevrolet_cobalt.glb', 'Chevrolet Cobalt LT', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     safeLoadGltf(gltfLoader, '/assets/chevrolet_trailblazer.glb', 'Trailblazer EXT', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
   ]);
 
-  // --- Desktop full map pack (houses, Tahoe, oak + animated trees preloaded BEFORE 100%) ---
+  // --- Desktop full map pack (houses, House Town plaza, train station, Tahoe, oak + animated trees preloaded BEFORE 100%) ---
   let houseGltf: any = null;
   let oakGltf: any = null;
   let treeGltf: any = null;
   let tahoeGltf: any = null;
+  let lowPolyCityGltf: any = null;
+  let trainStationGltf: any = null;
   if (!lightweight && !signal?.aborted) {
-    [houseGltf, oakGltf, treeGltf, tahoeGltf] = await Promise.all([
+    [houseGltf, oakGltf, treeGltf, tahoeGltf, lowPolyCityGltf, trainStationGltf] = await Promise.all([
       safeLoadGltf(gltfLoader, '/assets/house_jp.glb', 'Island houses', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
       safeLoadGltf(gltfLoader, '/assets/oak_trees.glb', 'Oak forests', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
       safeLoadGltf(gltfLoader, '/assets/tree_animate.glb', 'Animated trees', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
       safeLoadGltf(gltfLoader, '/assets/chevrolet_tahoe.glb', 'Chevrolet Tahoe', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+      safeLoadGltf(gltfLoader, '/assets/low_poly_city_v2.glb', 'House Town plaza', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+      safeLoadGltf(gltfLoader, '/assets/train_station.glb', 'Town train station', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
     ]);
   }
 
-  // Real 3D clouds from dubai_clouds.glb (preserves actual geometry with fog: false!)
-  if (cloudsGltf) {
-    const cloudFallbackTex = makeProceduralCloudTexture();
-    const sgMaps = await loadSpecGlossDiffuseMap(cloudsGltf);
-    const normClouds = normalizeModelToHeight(cloudsGltf.scene, 14.0);
+  // Real 3D clouds from uploaded GLBs (dubai_clouds, dubai_clouds_alt, fluffy_cloud, cloud_test)
+  const cloudFallbackTex = makeProceduralCloudTexture();
+  const processCloudGltf = async (gltf: any, targetH: number): Promise<THREE.Group | null> => {
+    if (!gltf) return null;
+    const sgMaps = await loadSpecGlossDiffuseMap(gltf);
+    const normClouds = normalizeModelToHeight(gltf.scene, targetH);
     normClouds.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
@@ -813,7 +878,7 @@ export async function loadEssentialGameAssets(
         color: 0xffffff,
         map: tex,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
         depthWrite: false,
         side: THREE.DoubleSide,
         fog: false,
@@ -821,7 +886,13 @@ export async function loadEssentialGameAssets(
       m.castShadow = false;
       m.receiveShadow = false;
     });
-    out.dubaiCloudsScene = normClouds;
+    return normClouds;
+  };
+  if (cloudsGltf) out.dubaiCloudsScene = await processCloudGltf(cloudsGltf, 14.0);
+  if (cloudsAltGltf) out.dubaiCloudsAltScene = await processCloudGltf(cloudsAltGltf, 13.0);
+  if (fluffyCloudGltf) out.fluffyCloudScene = await processCloudGltf(fluffyCloudGltf, 10.5);
+  if (cloudTestGltf) out.cloudTestScene = await processCloudGltf(cloudTestGltf, 11.5);
+  if (out.dubaiCloudsScene || out.dubaiCloudsAltScene || out.fluffyCloudScene || out.cloudTestScene) {
     onAssetReady?.('clouds', out);
   }
 
@@ -873,9 +944,8 @@ export async function loadEssentialGameAssets(
     onAssetReady?.('altChar', out);
   }
 
-  // Stylized low-poly trees: keep baked wood+leaf texture OPAQUE & untinted so trunks stay brown!
-  if (lowPolyTreeGltf) {
-    const treeNode = findNodeFuzzy(lowPolyTreeGltf.scene, 'tree1') ?? lowPolyTreeGltf.scene;
+  const extractLowPolyTreeParts = (gltf: any): TreePartBatch[] => {
+    const treeNode = findNodeFuzzy(gltf.scene, 'tree1') ?? gltf.scene;
     const normLowTree = normalizeModelToHeight(treeNode.clone(true), 10.2, true);
     normLowTree.updateMatrixWorld(true);
     const lpParts: TreePartBatch[] = [];
@@ -905,10 +975,38 @@ export async function loadEssentialGameAssets(
         kind: 'baked',
       });
     });
+    return lpParts;
+  };
+
+  if (lowPolyTreeGltf) {
+    const lpParts = extractLowPolyTreeParts(lowPolyTreeGltf);
     if (lpParts.length > 0) {
       out.lowPolyTreeParts = lpParts;
       onAssetReady?.('lowPolyTrees', out);
     }
+  }
+
+  if (lowPolyTreeAltGltf) {
+    const altParts = extractLowPolyTreeParts(lowPolyTreeAltGltf);
+    if (altParts.length > 0) {
+      out.treeLowPolyAltParts = altParts;
+      onAssetReady?.('lowPolyTreesAlt', out);
+    }
+  }
+
+  if (lowPolyBuildingGltf) {
+    out.lowPolyBuildingScene = normalizeModelToHeight(lowPolyBuildingGltf.scene, 11.5, true);
+    onAssetReady?.('lowPolyBuilding', out);
+  }
+
+  if (lowPolyCityGltf) {
+    out.lowPolyCityScene = normalizeModelToHeight(lowPolyCityGltf.scene, 14.5, true);
+    onAssetReady?.('houseTownCity', out);
+  }
+
+  if (trainStationGltf) {
+    out.trainStationScene = normalizeModelToHeight(trainStationGltf.scene, 9.2, true);
+    onAssetReady?.('trainStation', out);
   }
 
   if (concreteGltf) {
@@ -1339,7 +1437,79 @@ export async function streamRemainingGameAssets(
   if (signal?.aborted) return out;
   await yieldFrame(60, signal);
   if (signal?.aborted) return out;
-  // --- Wave 4: Remaining Vehicles (VAZ, Ford Transit, Tahoe if skipped) + Eldreda Operator ---
+  // --- Wave 4: House Town Side Island Landmark, American Houses, Train Station, Grass & Water Plane ---
+  const [cityGltf, stationGltf, americanHouseGltf, grassLowGltf, simpleGrassGltf, waterPlaneGltf, grassyPatchGltf] = await Promise.all([
+    !out.lowPolyCityScene
+      ? safeLoadGltf(gltfLoader, '/assets/low_poly_city_v2.glb', 'House Town plaza', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+    !out.trainStationScene
+      ? safeLoadGltf(gltfLoader, '/assets/train_station.glb', 'Town train station', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+    safeLoadGltf(gltfLoader, '/assets/american_house.glb', 'American Town Houses', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/grass_low_poly.glb', 'Scanned grass', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/simple_grass_ground.glb', 'Ground grass patches', perFileTimeoutMs, signal),
+    safeLoadGltf(gltfLoader, '/assets/plane_water_low.glb', 'Lagoon water surface', perFileTimeoutMs, signal),
+    !options?.lightweightMode
+      ? safeLoadGltf(gltfLoader, '/assets/grassy_ground_patch.glb', 'Detailed meadow patch', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+  ]);
+
+  if (cityGltf) {
+    out.lowPolyCityScene = normalizeModelToHeight(cityGltf.scene, 14.5, true);
+    onAssetReady?.('houseTownCity', out);
+  }
+  if (stationGltf) {
+    out.trainStationScene = normalizeModelToHeight(stationGltf.scene, 9.2, true);
+    onAssetReady?.('trainStation', out);
+  }
+  if (americanHouseGltf) {
+    out.americanHouseScene = normalizeModelToHeight(americanHouseGltf.scene, 8.4, true);
+    onAssetReady?.('americanHouse', out);
+  }
+  if (grassLowGltf) {
+    const normGrass = normalizeModelToHeight(grassLowGltf.scene, 0.95, true);
+    normGrass.updateMatrixWorld(true);
+    let foundGeo: THREE.BufferGeometry | null = null;
+    let foundMat: THREE.MeshStandardMaterial | null = null;
+    normGrass.traverse((o) => {
+      if (foundGeo) return;
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.geometry) return;
+      foundGeo = cleanGeometryForMerge(m.geometry, m.matrixWorld);
+      const srcMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+      const map = srcMat?.map ?? makeProceduralTreeTexture('leaf');
+      map.colorSpace = THREE.SRGBColorSpace;
+      foundMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map,
+        roughness: 0.88,
+        metalness: 0.0,
+        alphaTest: 0.22,
+        side: THREE.DoubleSide,
+        envMapIntensity: 0.14,
+      });
+    });
+    if (foundGeo && foundMat) out.grassLowPolyPart = { geo: foundGeo, mat: foundMat };
+  }
+  if (simpleGrassGltf) {
+    out.simpleGrassGroundScene = normalizeModelToHeight(simpleGrassGltf.scene, 0.9, true);
+  }
+  if (grassyPatchGltf) {
+    out.grassyGroundPatchScene = normalizeModelToHeight(grassyPatchGltf.scene, 1.15, true);
+  }
+  if (waterPlaneGltf) {
+    const normW = normalizeModelToHeight(waterPlaneGltf.scene, 0.25, true);
+    tuneMaterials(normW, false);
+    out.planeWaterLowScene = normW;
+  }
+  if (out.grassLowPolyPart || out.simpleGrassGroundScene || out.grassyGroundPatchScene || out.planeWaterLowScene) {
+    onAssetReady?.('grassPatch', out);
+  }
+
+  if (signal?.aborted) return out;
+  await yieldFrame(60, signal);
+  if (signal?.aborted) return out;
+  // --- Wave 5: Remaining Vehicles (VAZ, Ford Transit, Tahoe if skipped) + Eldreda Operator ---
   const [vazGltf, fordGltf, tahoeGltf] = await Promise.all([
     !out.vaz2101Scene
       ? safeLoadGltf(gltfLoader, '/assets/vaz_2101.glb', 'VAZ-2101 Sedan', perFileTimeoutMs, signal, 1, undefined, out.failedUrls)
