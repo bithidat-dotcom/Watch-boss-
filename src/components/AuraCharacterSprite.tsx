@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AURA_ROSTER_BY_ID, type AuraRosterId } from '../game/roster';
+import { attemptSafeAutoRestart } from '../game/safeRecovery';
 
 interface AuraCharacterSpriteProps {
   rosterId: AuraRosterId;
@@ -65,7 +66,10 @@ export function AuraCharacterSprite({
           alt={`${fighter.name} — ${fighter.outfitSummary}`}
           draggable={false}
           referrerPolicy="no-referrer"
-          onError={() => setImgErr(true)}
+          onError={() => {
+            setImgErr(true);
+            attemptSafeAutoRestart(`Character sprite failed: ${fighter.id}`);
+          }}
           onContextMenu={(e) => e.preventDefault()}
           onDragStart={(e) => e.preventDefault()}
           className="relative z-10 h-full w-auto max-w-full object-contain object-bottom drop-shadow-[0_18px_30px_rgba(0,0,0,0.72)] aura-idle-breathe game-img-locked"

@@ -141,13 +141,43 @@
   animation: aura-ball-hover 2.2s ease-in-out infinite;
 }
 
+@keyframes loading-ken-burns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.07) translate3d(-1%, -0.8%, 0);
+  }
+}
+
+@keyframes loading-shimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.loading-bg-animate {
+  animation: loading-ken-burns 4.5s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.loading-bar-shimmer {
+  background-size: 200% 100%;
+  animation: loading-shimmer 1.6s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .game-btn,
   .game-btn:hover,
   .game-btn:active,
   .game-btn-clicked,
   .aura-idle-breathe,
-  .aura-ball-float {
+  .aura-ball-float,
+  .loading-bg-animate,
+  .loading-bar-shimmer {
     transition: none;
     animation: none;
     transform: none;

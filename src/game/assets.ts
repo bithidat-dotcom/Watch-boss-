@@ -54,6 +54,7 @@ export type LoadedAssetKey =
   | 'weapons'
   | 'houseJp'
   | 'smallTree'
+  | 'lowPolyTrees'
   | 'vehicles'
   | 'eldreda';
 
@@ -109,7 +110,7 @@ export interface TreePartBatch {
   geo: THREE.BufferGeometry;
   mat: THREE.MeshStandardMaterial;
   localMatrix: THREE.Matrix4;
-  kind: 'bark' | 'leaf' | 'branch';
+  kind: 'bark' | 'leaf' | 'branch' | 'baked';
 }
 
 export interface ConcreteBuildingAsset {
@@ -128,6 +129,7 @@ export interface LoadedGameAssets {
   treeAnimateClips: THREE.AnimationClip[];
   treeInstancedParts: TreePartBatch[];
   oakInstancedParts: TreePartBatch[];
+  lowPolyTreeParts: TreePartBatch[];
   smallTreeScene: THREE.Group | null;
   tropicalPlantPart: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } | null;
   dubaiCloudsScene: THREE.Group | null;
@@ -139,11 +141,17 @@ export interface LoadedGameAssets {
   fordTransitScene: THREE.Group | null;
   vaz2101Scene: THREE.Group | null;
   ural4320Scene: THREE.Group | null;
+  chevyOptraScene: THREE.Group | null;
+  chevyCobaltScene: THREE.Group | null;
+  chevyTrailblazerScene: THREE.Group | null;
+  chevyTahoeScene: THREE.Group | null;
+  chevySilveradoScene: THREE.Group | null;
   pp19VityazScene: THREE.Group | null;
   pp19BizonScene: THREE.Group | null;
   ak47ScopeScene: THREE.Group | null;
   vssScene: THREE.Group | null;
   heraH6Scene: THREE.Group | null;
+  failedUrls: string[];
   ready: boolean;
 }
 
@@ -495,6 +503,17 @@ export async function loadUralTruckAsset(): Promise<THREE.Group | null> {
   }
 }
 
+export async function loadSilveradoTruckAsset(): Promise<THREE.Group | null> {
+  try {
+    const loader = createConfiguredGltfLoader();
+    const g = await loader.loadAsync('/assets/chevrolet_silverado.glb');
+    return normalizeVehicleToLength(g.scene, 5.75, true);
+  } catch (err) {
+    console.warn('[3D Assets] Failed to load chevrolet_silverado.glb:', err);
+    return null;
+  }
+}
+
 export interface LoadAssetsOptions {
   signal?: AbortSignal;
   perFileTimeoutMs?: number;
@@ -574,6 +593,11 @@ export function releaseCachedGameAssets(assets: LoadedGameAssets | null): void {
     disposeObjectTree(assets.fordTransitScene);
     disposeObjectTree(assets.vaz2101Scene);
     disposeObjectTree(assets.ural4320Scene);
+    disposeObjectTree(assets.chevyOptraScene);
+    disposeObjectTree(assets.chevyCobaltScene);
+    disposeObjectTree(assets.chevyTrailblazerScene);
+    disposeObjectTree(assets.chevyTahoeScene);
+    disposeObjectTree(assets.chevySilveradoScene);
     disposeObjectTree(assets.pp19VityazScene);
     disposeObjectTree(assets.pp19BizonScene);
     disposeObjectTree(assets.ak47ScopeScene);
@@ -586,6 +610,11 @@ export function releaseCachedGameAssets(assets: LoadedGameAssets | null): void {
       part.mat.dispose?.();
     }
     for (const part of assets.oakInstancedParts) {
+      part.geo.dispose();
+      part.mat.map?.dispose?.();
+      part.mat.dispose?.();
+    }
+    for (const part of assets.lowPolyTreeParts) {
       part.geo.dispose();
       part.mat.map?.dispose?.();
       part.mat.dispose?.();
@@ -615,6 +644,7 @@ export function createEmptyGameAssets(): LoadedGameAssets {
     treeAnimateClips: [],
     treeInstancedParts: [],
     oakInstancedParts: [],
+    lowPolyTreeParts: [],
     smallTreeScene: null,
     tropicalPlantPart: null,
     dubaiCloudsScene: null,
@@ -625,11 +655,17 @@ export function createEmptyGameAssets(): LoadedGameAssets {
     fordTransitScene: null,
     vaz2101Scene: null,
     ural4320Scene: null,
+    chevyOptraScene: null,
+    chevyCobaltScene: null,
+    chevyTrailblazerScene: null,
+    chevyTahoeScene: null,
+    chevySilveradoScene: null,
     pp19VityazScene: null,
     pp19BizonScene: null,
     ak47ScopeScene: null,
     vssScene: null,
     heraH6Scene: null,
+    failedUrls: [],
     ready: false,
   };
 }
@@ -651,8 +687,9 @@ async function safeLoadGltf(
   label: string,
   timeoutMs: number,
   signal?: AbortSignal,
-  retries = 0,
+  retries = 1,
   onDone?: (label: string) => void,
+  failedLog?: string[],
 ) {
   if (signal?.aborted) return null;
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -665,7 +702,8 @@ async function safeLoadGltf(
     } catch (err) {
       if ((err as Error)?.name === 'AbortError' || signal?.aborted) return null;
       if (attempt === retries) {
-        console.warn(`[3D Assets] Skipped ${url}:`, err);
+        console.warn(`[3D Assets] Failed ${url}:`, err);
+        failedLog?.push(url);
         onDone?.(label);
         return null;
       }
@@ -697,8 +735,9 @@ async function safeLoadFbx(
 }
 
 /**
- * Fast Wave 1 preload (~3.4 MB total) so gameplay launches in ~1-2 seconds on any device.
- * Heavy optional GLB upgrades stream smoothly afterwards without blocking match launch.
+ * Preloads core map objects (clouds, houses, concrete buildings, trees with wood trunks,
+ * props, and lightweight Chevrolet vehicles) in parallel under the Loading Screen so that
+ * when loading hits 100%, the entire island map is already populated and ready.
  */
 export async function loadEssentialGameAssets(
   out: LoadedGameAssets,
@@ -707,58 +746,82 @@ export async function loadEssentialGameAssets(
   options?: LoadAssetsOptions,
 ): Promise<LoadedGameAssets> {
   const signal = options?.signal;
-  const perFileTimeoutMs = options?.perFileTimeoutMs ?? 7_500;
+  const lightweight = Boolean(options?.lightweightMode);
+  const perFileTimeoutMs = options?.perFileTimeoutMs ?? (lightweight ? 9_000 : 14_000);
   const gltfLoader = createConfiguredGltfLoader();
   THREE.Cache.enabled = true;
 
+  const total = lightweight ? 10 : 14;
   let done = 0;
-  const total = 5;
   const bump = (label: string) => {
     done++;
-    onProgress?.(label, Math.round((done / total) * 100));
+    onProgress?.(label, Math.min(100, Math.round((done / total) * 100)));
   };
 
-  // --- Wave 1: Lightweight world objects (~3.4 MB total) ---
-  const [cloudsGltf, tropicalGltf, waterTankGltf, heraGltf, altCharGltf] = await Promise.all([
-    safeLoadGltf(gltfLoader, '/assets/dubai_clouds.glb', 'Sky clouds', perFileTimeoutMs, signal, 0, bump),
-    safeLoadGltf(gltfLoader, '/assets/tropical_plant.glb', 'Tropical foliage', perFileTimeoutMs, signal, 0, bump),
-    safeLoadGltf(gltfLoader, '/assets/water_tank.glb', 'Water tank', perFileTimeoutMs, signal, 0, bump),
-    safeLoadGltf(gltfLoader, '/assets/hera_h6.glb', 'Island props', perFileTimeoutMs, signal, 0, bump),
-    safeLoadGltf(gltfLoader, '/assets/character_alt.glb', 'Island figure', perFileTimeoutMs, signal, 0, bump),
+  // --- Fast Core Pack (always preloaded before 100% on BOTH mobile & desktop) ---
+  const [
+    cloudsGltf,
+    tropicalGltf,
+    waterTankGltf,
+    heraGltf,
+    altCharGltf,
+    lowPolyTreeGltf,
+    concreteGltf,
+    optraGltf,
+    cobaltGltf,
+    trailblazerGltf,
+  ] = await Promise.all([
+    safeLoadGltf(gltfLoader, '/assets/dubai_clouds.glb', 'Sky clouds', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/tropical_plant.glb', 'Tropical foliage', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/water_tank.glb', 'Water tanks', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/hera_h6.glb', 'Island props', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/character_alt.glb', 'Island figure', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/tree_low_poly.glb', 'Island trees', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/concrete_buildings.glb', 'District buildings', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/chevrolet_optra.glb', 'Chevrolet Optra', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/chevrolet_cobalt.glb', 'Chevrolet Cobalt LT', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    safeLoadGltf(gltfLoader, '/assets/chevrolet_trailblazer.glb', 'Trailblazer EXT', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
   ]);
 
+  // --- Desktop full map pack (houses, Tahoe, oak + animated trees preloaded BEFORE 100%) ---
+  let houseGltf: any = null;
+  let oakGltf: any = null;
+  let treeGltf: any = null;
+  let tahoeGltf: any = null;
+  if (!lightweight && !signal?.aborted) {
+    [houseGltf, oakGltf, treeGltf, tahoeGltf] = await Promise.all([
+      safeLoadGltf(gltfLoader, '/assets/house_jp.glb', 'Island houses', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+      safeLoadGltf(gltfLoader, '/assets/oak_trees.glb', 'Oak forests', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+      safeLoadGltf(gltfLoader, '/assets/tree_animate.glb', 'Animated trees', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+      safeLoadGltf(gltfLoader, '/assets/chevrolet_tahoe.glb', 'Chevrolet Tahoe', perFileTimeoutMs, signal, 1, bump, out.failedUrls),
+    ]);
+  }
+
+  // Real 3D clouds from dubai_clouds.glb (preserves actual geometry with fog: false!)
   if (cloudsGltf) {
     const cloudFallbackTex = makeProceduralCloudTexture();
-    const cloudGroup = new THREE.Group();
-    let cloudTex: THREE.Texture | null = null;
-    cloudsGltf.scene.traverse((o) => {
-      if (cloudTex) return;
+    const sgMaps = await loadSpecGlossDiffuseMap(cloudsGltf);
+    const normClouds = normalizeModelToHeight(cloudsGltf.scene, 14.0);
+    normClouds.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
       const srcMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
-      if (srcMat?.map) cloudTex = srcMat.map;
+      const matName = (srcMat?.name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const tex = srcMat?.map ?? sgMaps.get(matName) ?? sgMaps.get('cloud01') ?? sgMaps.get('cloud00') ?? cloudFallbackTex;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      m.material = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        map: tex,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+      });
+      m.castShadow = false;
+      m.receiveShadow = false;
     });
-    if (!cloudTex) {
-      const sgMaps = await loadSpecGlossDiffuseMap(cloudsGltf);
-      cloudTex = sgMaps.get('cloud01') ?? sgMaps.get('cloud00') ?? cloudFallbackTex;
-    }
-    cloudTex.colorSpace = THREE.SRGBColorSpace;
-    const planeGeo = new THREE.PlaneGeometry(1, 1);
-    planeGeo.rotateX(-Math.PI / 2);
-    const planeMat = new THREE.MeshBasicMaterial({
-      color: 0xf8fbff,
-      map: cloudTex,
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      fog: true,
-    });
-    const basePuff = new THREE.Mesh(planeGeo, planeMat);
-    basePuff.castShadow = false;
-    basePuff.receiveShadow = false;
-    cloudGroup.add(basePuff);
-    out.dubaiCloudsScene = cloudGroup;
+    out.dubaiCloudsScene = normClouds;
     onAssetReady?.('clouds', out);
   }
 
@@ -810,13 +873,295 @@ export async function loadEssentialGameAssets(
     onAssetReady?.('altChar', out);
   }
 
+  // Stylized low-poly trees: keep baked wood+leaf texture OPAQUE & untinted so trunks stay brown!
+  if (lowPolyTreeGltf) {
+    const treeNode = findNodeFuzzy(lowPolyTreeGltf.scene, 'tree1') ?? lowPolyTreeGltf.scene;
+    const normLowTree = normalizeModelToHeight(treeNode.clone(true), 10.2, true);
+    normLowTree.updateMatrixWorld(true);
+    const lpParts: TreePartBatch[] = [];
+    normLowTree.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.geometry) return;
+      const srcMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+      const map = srcMat?.map ?? null;
+      if (map) map.colorSpace = THREE.SRGBColorSpace;
+      const g = m.geometry.clone();
+      g.morphAttributes = {};
+      g.morphTargetsRelative = false;
+      lpParts.push({
+        geo: g,
+        mat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map,
+          vertexColors: Boolean(g.getAttribute('color')),
+          roughness: 0.86,
+          metalness: 0.0,
+          transparent: false,
+          depthWrite: true,
+          side: THREE.DoubleSide,
+          envMapIntensity: 0.16,
+        }),
+        localMatrix: m.matrixWorld.clone(),
+        kind: 'baked',
+      });
+    });
+    if (lpParts.length > 0) {
+      out.lowPolyTreeParts = lpParts;
+      onAssetReady?.('lowPolyTrees', out);
+    }
+  }
+
+  if (concreteGltf) {
+    const defs: Array<[string, number]> = [
+      ['building 1', 11.8],
+      ['building 5', 13.2],
+      ['building 4', 9.6],
+    ];
+    for (const [nodeName, targetH] of defs) {
+      const node = findNodeFuzzy(concreteGltf.scene, nodeName);
+      if (!node) continue;
+      const wrapped = normalizeModelToHeight(node.clone(true), targetH, true);
+      wrapped.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(wrapped);
+      const sz = box.getSize(new THREE.Vector3());
+      out.concreteBuildings.push({
+        scene: wrapped,
+        hx: Math.max(3.4, sz.x * 0.48),
+        hz: Math.max(3.4, sz.z * 0.48),
+      });
+    }
+    if (out.concreteBuildings.length > 0) onAssetReady?.('concreteBuildings', out);
+  }
+
+  if (optraGltf) out.chevyOptraScene = normalizeVehicleToLength(optraGltf.scene, 4.45, false);
+  if (cobaltGltf) out.chevyCobaltScene = normalizeVehicleToLength(cobaltGltf.scene, 4.5, true);
+  if (trailblazerGltf) out.chevyTrailblazerScene = normalizeVehicleToLength(trailblazerGltf.scene, 4.95, false);
+  if (tahoeGltf) out.chevyTahoeScene = normalizeVehicleToLength(tahoeGltf.scene, 5.15, false);
+  if (optraGltf || cobaltGltf || trailblazerGltf || tahoeGltf) {
+    onAssetReady?.('vehicles', out);
+  }
+
+  if (houseGltf) {
+    out.houseJpScene = normalizeModelToHeight(houseGltf.scene, 7.8);
+    out.houseJpScene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = !lightweight;
+      m.receiveShadow = true;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (mat && 'side' in mat) (mat as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+      }
+    });
+    const box = new THREE.Box3().setFromObject(out.houseJpScene);
+    const sz = box.getSize(new THREE.Vector3());
+    out.houseJpHalfExtents = { hx: Math.max(3.6, sz.x * 0.47), hz: Math.max(3.6, sz.z * 0.47) };
+    onAssetReady?.('houseJp', out);
+  }
+
+  if (oakGltf) {
+    await processOakTreeGltf(oakGltf, out, onAssetReady);
+  }
+
+  if (treeGltf) {
+    await processTreeAnimateGltf(treeGltf, out, onAssetReady);
+  }
+
   out.ready = true;
   return out;
 }
 
+async function processOakTreeGltf(
+  oakGltf: any,
+  out: LoadedGameAssets,
+  onAssetReady?: (key: LoadedAssetKey, assets: LoadedGameAssets) => void,
+): Promise<void> {
+  const normalizedOak = normalizeModelToHeight(oakGltf.scene, 11.4);
+  normalizedOak.updateMatrixWorld(true);
+  const barkGeos: THREE.BufferGeometry[] = [];
+  const leafGeos: THREE.BufferGeometry[] = [];
+  let oakBarkTex: THREE.Texture | null = null;
+  let oakLeafTex: THREE.Texture | null = null;
+
+  normalizedOak.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+    const nm = `${m.name} ${mat?.name ?? ''}`.toLowerCase();
+    const stdMat = mat as THREE.MeshStandardMaterial;
+    const isBark = nm.includes('bark') || nm.includes('trunk') || nm.includes('wood') || nm.includes('stem') || nm.includes('log') || nm.includes('treesmall_bark');
+    if (isBark) {
+      if (!oakBarkTex && stdMat?.map) oakBarkTex = stdMat.map;
+      barkGeos.push(cleanGeometryForMerge(m.geometry, m.matrixWorld));
+    } else {
+      if (!oakLeafTex && stdMat?.map) oakLeafTex = stdMat.map;
+      leafGeos.push(cleanGeometryForMerge(m.geometry, m.matrixWorld));
+    }
+  });
+
+  const oakParts: TreePartBatch[] = [];
+  const identity = new THREE.Matrix4();
+  if (barkGeos.length > 0) {
+    const mergedBark = mergeGeometries(barkGeos, false);
+    barkGeos.forEach((g) => g.dispose());
+    if (mergedBark) {
+      if (oakBarkTex) (oakBarkTex as THREE.Texture).colorSpace = THREE.SRGBColorSpace;
+      oakParts.push({
+        geo: mergedBark,
+        mat: new THREE.MeshStandardMaterial({
+          color: oakBarkTex ? 0xf2dfc8 : 0x7c5433,
+          map: oakBarkTex ?? makeProceduralTreeTexture('bark'),
+          roughness: 0.94,
+          metalness: 0.0,
+          transparent: false,
+          depthWrite: true,
+          side: THREE.DoubleSide,
+          envMapIntensity: 0.16,
+        }),
+        localMatrix: identity.clone(),
+        kind: 'bark',
+      });
+    }
+  }
+  if (leafGeos.length > 0) {
+    const mergedLeaf = mergeGeometries(leafGeos, false);
+    leafGeos.forEach((g) => g.dispose());
+    if (mergedLeaf) {
+      if (oakLeafTex) (oakLeafTex as THREE.Texture).colorSpace = THREE.SRGBColorSpace;
+      oakParts.push({
+        geo: mergedLeaf,
+        mat: new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: oakLeafTex ?? makeProceduralTreeTexture('leaf'),
+          roughness: 0.84,
+          metalness: 0.0,
+          alphaTest: 0.3,
+          side: THREE.DoubleSide,
+          envMapIntensity: 0.18,
+        }),
+        localMatrix: identity.clone(),
+        kind: 'leaf',
+      });
+    }
+  }
+  out.oakInstancedParts = oakParts;
+  if (oakParts.length > 0) onAssetReady?.('oakTrees', out);
+}
+
+async function processTreeAnimateGltf(
+  treeGltf: any,
+  out: LoadedGameAssets,
+  onAssetReady?: (key: LoadedAssetKey, assets: LoadedGameAssets) => void,
+): Promise<void> {
+  const sgMaps = await loadSpecGlossDiffuseMap(treeGltf);
+  const barkFallback = makeProceduralTreeTexture('bark');
+  const leafFallback = makeProceduralTreeTexture('leaf');
+  let realBarkTex: THREE.Texture | null = sgMaps.get('bark') ?? null;
+  let realLeafTex: THREE.Texture | null = sgMaps.get('leaf') ?? null;
+  let realBranchTex: THREE.Texture | null = sgMaps.get('branch') ?? null;
+
+  treeGltf.scene.traverse((o: THREE.Object3D) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const srcMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+    const nm = `${m.name} ${srcMat?.name ?? ''}`.toLowerCase();
+    if (srcMat?.map) {
+      if (nm.includes('bark') || nm.includes('trunk') || nm.includes('wood') || nm.includes('stem')) realBarkTex = realBarkTex ?? srcMat.map;
+      else if (nm.includes('branch')) realBranchTex = realBranchTex ?? srcMat.map;
+      else realLeafTex = realLeafTex ?? srcMat.map;
+    }
+  });
+
+  if (realBarkTex) realBarkTex.colorSpace = THREE.SRGBColorSpace;
+  if (realLeafTex) realLeafTex.colorSpace = THREE.SRGBColorSpace;
+  if (realBranchTex) realBranchTex.colorSpace = THREE.SRGBColorSpace;
+
+  const barkMat = new THREE.MeshStandardMaterial({
+    color: realBarkTex ? 0xf2dfc8 : 0x7d5536,
+    map: realBarkTex ?? barkFallback,
+    roughness: 0.92,
+    metalness: 0.0,
+    transparent: false,
+    depthWrite: true,
+    side: THREE.DoubleSide,
+    envMapIntensity: 0.16,
+  });
+  const leafMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: realLeafTex ?? leafFallback,
+    roughness: 0.82,
+    metalness: 0.0,
+    alphaTest: 0.28,
+    side: THREE.DoubleSide,
+    envMapIntensity: 0.18,
+  });
+  const branchMat = new THREE.MeshStandardMaterial({
+    color: realBranchTex ? 0xffffff : 0x5c422a,
+    map: realBranchTex ?? realBarkTex ?? barkFallback,
+    roughness: 0.86,
+    metalness: 0.0,
+    alphaTest: realBranchTex ? 0.24 : 0,
+    transparent: false,
+    depthWrite: true,
+    side: THREE.DoubleSide,
+    envMapIntensity: 0.16,
+  });
+
+  const heroBarkMat = barkMat.clone();
+  const heroLeafMat = leafMat.clone();
+  heroLeafMat.color.setHex(realLeafTex ? 0xe8f5df : 0x62a84b);
+  const heroBranchMat = branchMat.clone();
+
+  treeGltf.scene.traverse((o: THREE.Object3D) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const nm = `${m.name} ${(m.material as THREE.Material)?.name ?? ''}`.toLowerCase();
+    if (nm.includes('bark') || nm.includes('trunk') || nm.includes('wood') || nm.includes('object_4')) {
+      m.material = heroBarkMat;
+      m.castShadow = true;
+    } else if (nm.includes('branch')) {
+      m.material = heroBranchMat;
+      m.castShadow = true;
+    } else {
+      m.material = heroLeafMat;
+      m.castShadow = false;
+    }
+    m.receiveShadow = true;
+  });
+
+  const normalizedTree = normalizeModelToHeight(treeGltf.scene, 10.6);
+  normalizedTree.updateMatrixWorld(true);
+  out.treeAnimateScene = normalizedTree;
+  out.treeAnimateClips = treeGltf.animations ?? [];
+
+  const parts: TreePartBatch[] = [];
+  normalizedTree.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    const nm = `${m.name} ${(m.material as THREE.Material)?.name ?? ''}`.toLowerCase();
+    const kind: 'bark' | 'leaf' | 'branch' =
+      nm.includes('bark') || nm.includes('trunk') || nm.includes('wood') || nm.includes('object_4')
+        ? 'bark'
+        : nm.includes('branch')
+          ? 'branch'
+          : 'leaf';
+    const g = m.geometry.clone();
+    g.morphAttributes = {};
+    g.morphTargetsRelative = false;
+    parts.push({
+      geo: g,
+      mat: kind === 'bark' ? barkMat : kind === 'branch' ? branchMat : leafMat,
+      localMatrix: m.matrixWorld.clone(),
+      kind,
+    });
+  });
+  out.treeInstancedParts = parts;
+  onAssetReady?.('treeAnimate', out);
+}
+
 /**
- * Streams high-detail buildings, forests, weapons, vehicles, and operator animations smoothly
- * after gameplay starts, yielding between waves so FPS stays smooth and nothing is removed.
+ * Streams remaining high-detail assets (boulevard, GLB weapons, remaining vehicles,
+ * pine trees, and desktop Eldreda operator animations) smoothly after gameplay starts.
  */
 export async function streamRemainingGameAssets(
   out: LoadedGameAssets,
@@ -832,12 +1177,20 @@ export async function streamRemainingGameAssets(
   await yieldFrame(60, signal);
   if (signal?.aborted) return out;
 
-  // --- Wave 2: Concrete buildings, Ironhaven boulevard & real 3D forests ---
+  // --- Wave 2: Ironhaven boulevard & any remaining buildings/forests not already preloaded ---
   const [streetGltf, concreteGltf, oakGltf, treeGltf] = await Promise.all([
-    safeLoadGltf(gltfLoader, '/assets/street_avenue.glb', 'Avenue street', perFileTimeoutMs, signal),
-    safeLoadGltf(gltfLoader, '/assets/concrete_buildings.glb', 'Concrete buildings', perFileTimeoutMs, signal),
-    safeLoadGltf(gltfLoader, '/assets/oak_trees.glb', 'Oak trees', perFileTimeoutMs, signal),
-    safeLoadGltf(gltfLoader, '/assets/tree_animate.glb', 'Real 3D tree', perFileTimeoutMs, signal),
+    !out.streetAvenueScene
+      ? safeLoadGltf(gltfLoader, '/assets/street_avenue.glb', 'Avenue street', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+    out.concreteBuildings.length === 0
+      ? safeLoadGltf(gltfLoader, '/assets/concrete_buildings.glb', 'Concrete buildings', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+    out.oakInstancedParts.length === 0
+      ? safeLoadGltf(gltfLoader, '/assets/oak_trees.glb', 'Oak trees', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+    out.treeInstancedParts.length === 0
+      ? safeLoadGltf(gltfLoader, '/assets/tree_animate.glb', 'Real 3D tree', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
   ]);
 
   if (streetGltf) {
@@ -881,177 +1234,18 @@ export async function streamRemainingGameAssets(
     if (out.concreteBuildings.length > 0) onAssetReady?.('concreteBuildings', out);
   }
 
-  // Merge oak_trees.glb (198 meshes -> 2 instanced draw calls: 1 bark + 1 leaf!)
   if (oakGltf) {
-    const normalizedOak = normalizeModelToHeight(oakGltf.scene, 11.4);
-    normalizedOak.updateMatrixWorld(true);
-    const barkGeos: THREE.BufferGeometry[] = [];
-    const leafGeos: THREE.BufferGeometry[] = [];
-    let oakBarkTex: THREE.Texture | null = null;
-    let oakLeafTex: THREE.Texture | null = null;
-
-    normalizedOak.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh || !m.geometry) return;
-      const mat = Array.isArray(m.material) ? m.material[0] : m.material;
-      const nm = `${m.name} ${mat?.name ?? ''}`.toLowerCase();
-      const stdMat = mat as THREE.MeshStandardMaterial;
-      const isBark = nm.includes('bark') || nm.includes('trunk') || nm.includes('treesmall_bark');
-      if (isBark) {
-        if (!oakBarkTex && stdMat?.map) oakBarkTex = stdMat.map;
-        barkGeos.push(cleanGeometryForMerge(m.geometry, m.matrixWorld));
-      } else {
-        if (!oakLeafTex && stdMat?.map) oakLeafTex = stdMat.map;
-        leafGeos.push(cleanGeometryForMerge(m.geometry, m.matrixWorld));
-      }
-    });
-
-    const oakParts: TreePartBatch[] = [];
-    const identity = new THREE.Matrix4();
-    if (barkGeos.length > 0) {
-      const mergedBark = mergeGeometries(barkGeos, false);
-      barkGeos.forEach((g) => g.dispose());
-      if (mergedBark) {
-        if (oakBarkTex) (oakBarkTex as THREE.Texture).colorSpace = THREE.SRGBColorSpace;
-        oakParts.push({
-          geo: mergedBark,
-          mat: new THREE.MeshStandardMaterial({
-            color: 0xffffff,
-            map: oakBarkTex ?? makeProceduralTreeTexture('bark'),
-            roughness: 0.94,
-            metalness: 0.0,
-            envMapIntensity: 0.16,
-          }),
-          localMatrix: identity.clone(),
-          kind: 'bark',
-        });
-      }
-    }
-    if (leafGeos.length > 0) {
-      const mergedLeaf = mergeGeometries(leafGeos, false);
-      leafGeos.forEach((g) => g.dispose());
-      if (mergedLeaf) {
-        if (oakLeafTex) (oakLeafTex as THREE.Texture).colorSpace = THREE.SRGBColorSpace;
-        oakParts.push({
-          geo: mergedLeaf,
-          mat: new THREE.MeshStandardMaterial({
-            color: 0xffffff,
-            map: oakLeafTex ?? makeProceduralTreeTexture('leaf'),
-            roughness: 0.84,
-            metalness: 0.0,
-            alphaTest: 0.34,
-            side: THREE.DoubleSide,
-            envMapIntensity: 0.18,
-          }),
-          localMatrix: identity.clone(),
-          kind: 'leaf',
-        });
-      }
-    }
-    out.oakInstancedParts = oakParts;
-    if (oakParts.length > 0) onAssetReady?.('oakTrees', out);
+    await processOakTreeGltf(oakGltf, out, onAssetReady);
   }
 
-  // Real animated 3D tree (now keeps REAL embedded KHR spec-gloss textures!)
   if (treeGltf) {
-    const sgMaps = await loadSpecGlossDiffuseMap(treeGltf);
-    const barkFallback = makeProceduralTreeTexture('bark');
-    const leafFallback = makeProceduralTreeTexture('leaf');
-    let realBarkTex: THREE.Texture | null = sgMaps.get('bark') ?? null;
-    let realLeafTex: THREE.Texture | null = sgMaps.get('leaf') ?? null;
-    let realBranchTex: THREE.Texture | null = sgMaps.get('branch') ?? null;
-
-    treeGltf.scene.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh) return;
-      const srcMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
-      const nm = `${m.name} ${srcMat?.name ?? ''}`.toLowerCase();
-      if (srcMat?.map) {
-        if (nm.includes('bark') || nm.includes('trunk')) realBarkTex = realBarkTex ?? srcMat.map;
-        else if (nm.includes('branch')) realBranchTex = realBranchTex ?? srcMat.map;
-        else realLeafTex = realLeafTex ?? srcMat.map;
-      }
-    });
-
-    const barkMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: realBarkTex ?? barkFallback,
-      roughness: 0.92,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      envMapIntensity: 0.16,
-    });
-    const leafMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: realLeafTex ?? leafFallback,
-      roughness: 0.82,
-      metalness: 0.0,
-      alphaTest: 0.32,
-      side: THREE.DoubleSide,
-      envMapIntensity: 0.18,
-    });
-    const branchMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: realBranchTex ?? realLeafTex ?? leafFallback,
-      roughness: 0.86,
-      metalness: 0.0,
-      alphaTest: 0.32,
-      side: THREE.DoubleSide,
-      envMapIntensity: 0.16,
-    });
-
-    const heroBarkMat = barkMat.clone();
-    heroBarkMat.color.setHex(realBarkTex ? 0xeadbc8 : 0x8b623f);
-    const heroLeafMat = leafMat.clone();
-    heroLeafMat.color.setHex(realLeafTex ? 0xe8f5df : 0x62a84b);
-    const heroBranchMat = branchMat.clone();
-    heroBranchMat.color.setHex(realBranchTex ? 0xd9e8cf : 0x4c7e38);
-
-    treeGltf.scene.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh) return;
-      const nm = `${m.name} ${(m.material as THREE.Material)?.name ?? ''}`.toLowerCase();
-      if (nm.includes('bark') || nm.includes('trunk')) {
-        m.material = heroBarkMat;
-      } else if (nm.includes('branch')) {
-        m.material = heroBranchMat;
-      } else {
-        m.material = heroLeafMat;
-      }
-      m.castShadow = nm.includes('bark') || nm.includes('trunk');
-      m.receiveShadow = true;
-    });
-
-    const normalizedTree = normalizeModelToHeight(treeGltf.scene, 10.6);
-    normalizedTree.updateMatrixWorld(true);
-    out.treeAnimateScene = normalizedTree;
-    out.treeAnimateClips = treeGltf.animations ?? [];
-
-    const parts: TreePartBatch[] = [];
-    normalizedTree.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh || !m.geometry) return;
-      const nm = `${m.name} ${(m.material as THREE.Material)?.name ?? ''}`.toLowerCase();
-      const kind: 'bark' | 'leaf' | 'branch' =
-        nm.includes('bark') || nm.includes('trunk') ? 'bark' : nm.includes('branch') ? 'branch' : 'leaf';
-      const g = m.geometry.clone();
-      g.morphAttributes = {};
-      g.morphTargetsRelative = false;
-      parts.push({
-        geo: g,
-        mat: kind === 'bark' ? barkMat : kind === 'branch' ? branchMat : leafMat,
-        localMatrix: m.matrixWorld.clone(),
-        kind,
-      });
-    });
-    out.treeInstancedParts = parts;
-    onAssetReady?.('treeAnimate', out);
+    await processTreeAnimateGltf(treeGltf, out, onAssetReady);
   }
 
   if (signal?.aborted) return out;
   await yieldFrame(60, signal);
   if (signal?.aborted) return out;
-  // --- Wave 3: Weapons, Japanese Houses & Small Pine Trees ---
+  // --- Wave 3: Weapons, Japanese Houses (if skipped on mobile) & Small Pine Trees ---
   const [bizonGltf, vityazGltf, akScopeGltf, vssGltf] = await Promise.all([
     safeLoadGltf(gltfLoader, '/assets/pp19_bizon.glb', 'PP-19 Bizon SMG', perFileTimeoutMs, signal),
     safeLoadGltf(gltfLoader, '/assets/pp19_vityaz.glb', 'PP-19-01 Vityaz SMG', perFileTimeoutMs, signal),
@@ -1069,12 +1263,26 @@ export async function streamRemainingGameAssets(
   if (signal?.aborted) return out;
 
   const [houseGltf, smallTreeGltf] = await Promise.all([
-    safeLoadGltf(gltfLoader, '/assets/house_jp.glb', 'Abandoned house', perFileTimeoutMs, signal),
-    safeLoadGltf(gltfLoader, '/assets/small_trees.glb', 'Pine/Small trees', perFileTimeoutMs, signal),
+    !out.houseJpScene
+      ? safeLoadGltf(gltfLoader, '/assets/house_jp.glb', 'Abandoned house', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
+    !out.smallTreeScene
+      ? safeLoadGltf(gltfLoader, '/assets/small_trees.glb', 'Pine/Small trees', perFileTimeoutMs, signal)
+      : Promise.resolve(null),
   ]);
 
   if (houseGltf) {
-    out.houseJpScene = normalizeModelToHeight(houseGltf.scene, 7.6);
+    out.houseJpScene = normalizeModelToHeight(houseGltf.scene, 7.8);
+    out.houseJpScene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = !options?.lightweightMode;
+      m.receiveShadow = true;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (mat && 'side' in mat) (mat as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+      }
+    });
     const box = new THREE.Box3().setFromObject(out.houseJpScene);
     const sz = box.getSize(new THREE.Vector3());
     out.houseJpHalfExtents = { hx: Math.max(3.6, sz.x * 0.47), hz: Math.max(3.6, sz.z * 0.47) };
@@ -1100,10 +1308,13 @@ export async function streamRemainingGameAssets(
       const existingMap = (mat as THREE.MeshStandardMaterial)?.map;
       if (!isLeaf) {
         m.material = new THREE.MeshStandardMaterial({
-          color: existingMap || sgMaps.has('pinebark') ? 0xe6d6c3 : 0x7c583b,
+          color: existingMap || sgMaps.has('pinebark') ? 0xf0dcc4 : 0x7c5433,
           map: existingMap ?? barkFallback,
           roughness: 0.92,
           metalness: 0.0,
+          transparent: false,
+          depthWrite: true,
+          side: THREE.DoubleSide,
           envMapIntensity: 0.16,
         });
         m.castShadow = true;
@@ -1113,7 +1324,7 @@ export async function streamRemainingGameAssets(
           map: existingMap ?? leafFallback,
           roughness: 0.84,
           metalness: 0.0,
-          alphaTest: 0.28,
+          alphaTest: 0.26,
           side: THREE.DoubleSide,
           envMapIntensity: 0.18,
         });
@@ -1128,14 +1339,24 @@ export async function streamRemainingGameAssets(
   if (signal?.aborted) return out;
   await yieldFrame(60, signal);
   if (signal?.aborted) return out;
-  // --- Wave 4: Vehicles + Eldreda Operator & FBX combat animations ---
-  const [vazGltf, fordGltf] = await Promise.all([
-    safeLoadGltf(gltfLoader, '/assets/vaz_2101.glb', 'VAZ-2101 Sedan', perFileTimeoutMs, signal),
-    safeLoadGltf(gltfLoader, '/assets/ford_transit.glb', 'Ford Transit Van', perFileTimeoutMs, signal),
+  // --- Wave 4: Remaining Vehicles (VAZ, Ford Transit, Tahoe if skipped) + Eldreda Operator ---
+  const [vazGltf, fordGltf, tahoeGltf] = await Promise.all([
+    !out.vaz2101Scene
+      ? safeLoadGltf(gltfLoader, '/assets/vaz_2101.glb', 'VAZ-2101 Sedan', perFileTimeoutMs, signal, 1, undefined, out.failedUrls)
+      : Promise.resolve(null),
+    !out.fordTransitScene
+      ? safeLoadGltf(gltfLoader, '/assets/ford_transit.glb', 'Ford Transit Van', perFileTimeoutMs, signal, 1, undefined, out.failedUrls)
+      : Promise.resolve(null),
+    !out.chevyTahoeScene
+      ? safeLoadGltf(gltfLoader, '/assets/chevrolet_tahoe.glb', 'Chevrolet Tahoe', perFileTimeoutMs, signal, 1, undefined, out.failedUrls)
+      : Promise.resolve(null),
   ]);
   if (vazGltf) out.vaz2101Scene = normalizeVehicleToLength(vazGltf.scene, 4.3, false);
   if (fordGltf) out.fordTransitScene = normalizeVehicleToLength(fordGltf.scene, 5.2, true);
-  if (vazGltf || fordGltf) onAssetReady?.('vehicles', out);
+  if (tahoeGltf) out.chevyTahoeScene = normalizeVehicleToLength(tahoeGltf.scene, 5.15, false);
+  if (vazGltf || fordGltf || tahoeGltf) {
+    onAssetReady?.('vehicles', out);
+  }
 
   if (!options?.lightweightMode && !signal?.aborted) {
     await yieldFrame(80, signal);

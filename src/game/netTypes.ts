@@ -109,7 +109,19 @@ export interface LootNetState {
   picked: boolean;
 }
 
-export type VehicleKind = 'buggy' | 'suv' | 'pickup' | 'coupe' | 'ford_transit' | 'vaz_2101' | 'ural_4320';
+export type VehicleKind =
+  | 'buggy'
+  | 'suv'
+  | 'pickup'
+  | 'coupe'
+  | 'ford_transit'
+  | 'vaz_2101'
+  | 'ural_4320'
+  | 'chevy_optra'
+  | 'chevy_cobalt'
+  | 'chevy_trailblazer'
+  | 'chevy_tahoe'
+  | 'chevy_silverado';
 
 export interface VehicleNetState {
   id: string;

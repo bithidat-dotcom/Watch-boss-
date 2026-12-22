@@ -20,13 +20,18 @@ export interface VehicleSpec {
 }
 
 export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
-  vaz_2101:     { label: 'VAZ-2101',     maxSpeed: 36, reverseSpeed: 13, accel: 21, brake: 34, turnRate: 2.15, grip: 5.2, hitRadius: 2.05, camDist: 8.0,  camHeight: 3.4, maxHp: 320 },
-  ford_transit: { label: 'Ford Transit', maxSpeed: 31, reverseSpeed: 11, accel: 16, brake: 28, turnRate: 1.75, grip: 4.4, hitRadius: 2.45, camDist: 9.6,  camHeight: 4.2, maxHp: 460 },
-  ural_4320:    { label: 'Ural-4320',    maxSpeed: 27, reverseSpeed: 9,  accel: 13, brake: 24, turnRate: 1.48, grip: 3.9, hitRadius: 2.95, camDist: 11.4, camHeight: 4.9, maxHp: 680 },
-  buggy:        { label: 'Buggy',        maxSpeed: 40, reverseSpeed: 15, accel: 26, brake: 36, turnRate: 2.4,  grip: 5.8, hitRadius: 1.9,  camDist: 7.8,  camHeight: 3.3, maxHp: 280 },
-  suv:          { label: 'SUV',          maxSpeed: 34, reverseSpeed: 13, accel: 19, brake: 30, turnRate: 1.9,  grip: 4.8, hitRadius: 2.25, camDist: 8.8,  camHeight: 3.9, maxHp: 440 },
-  pickup:       { label: 'Pickup',       maxSpeed: 33, reverseSpeed: 12, accel: 18, brake: 29, turnRate: 1.85, grip: 4.6, hitRadius: 2.35, camDist: 9.2,  camHeight: 3.9, maxHp: 450 },
-  coupe:        { label: 'Coupe',        maxSpeed: 44, reverseSpeed: 16, accel: 28, brake: 38, turnRate: 2.3,  grip: 5.5, hitRadius: 1.95, camDist: 8.0,  camHeight: 3.3, maxHp: 300 },
+  vaz_2101:          { label: 'VAZ-2101',         maxSpeed: 36, reverseSpeed: 13, accel: 21, brake: 34, turnRate: 2.15, grip: 5.2, hitRadius: 2.05, camDist: 8.0,  camHeight: 3.4, maxHp: 320 },
+  ford_transit:      { label: 'Ford Transit',     maxSpeed: 31, reverseSpeed: 11, accel: 16, brake: 28, turnRate: 1.75, grip: 4.4, hitRadius: 2.45, camDist: 9.6,  camHeight: 4.2, maxHp: 460 },
+  ural_4320:         { label: 'Ural-4320',        maxSpeed: 27, reverseSpeed: 9,  accel: 13, brake: 24, turnRate: 1.48, grip: 3.9, hitRadius: 2.95, camDist: 11.4, camHeight: 4.9, maxHp: 680 },
+  chevy_optra:       { label: 'Chevy Optra',      maxSpeed: 39, reverseSpeed: 14, accel: 24, brake: 36, turnRate: 2.25, grip: 5.5, hitRadius: 2.10, camDist: 8.2,  camHeight: 3.4, maxHp: 340 },
+  chevy_cobalt:      { label: 'Chevy Cobalt LT',  maxSpeed: 41, reverseSpeed: 15, accel: 25, brake: 37, turnRate: 2.30, grip: 5.7, hitRadius: 2.10, camDist: 8.2,  camHeight: 3.4, maxHp: 340 },
+  chevy_trailblazer: { label: 'Trailblazer EXT',  maxSpeed: 35, reverseSpeed: 13, accel: 20, brake: 32, turnRate: 1.92, grip: 5.0, hitRadius: 2.35, camDist: 9.2,  camHeight: 4.0, maxHp: 480 },
+  chevy_tahoe:       { label: 'Chevy Tahoe',      maxSpeed: 36, reverseSpeed: 13, accel: 21, brake: 32, turnRate: 1.88, grip: 5.1, hitRadius: 2.45, camDist: 9.5,  camHeight: 4.1, maxHp: 520 },
+  chevy_silverado:   { label: 'Silverado 2020',   maxSpeed: 34, reverseSpeed: 12, accel: 19, brake: 30, turnRate: 1.76, grip: 4.9, hitRadius: 2.70, camDist: 10.4, camHeight: 4.4, maxHp: 600 },
+  buggy:             { label: 'Buggy',            maxSpeed: 40, reverseSpeed: 15, accel: 26, brake: 36, turnRate: 2.4,  grip: 5.8, hitRadius: 1.9,  camDist: 7.8,  camHeight: 3.3, maxHp: 280 },
+  suv:               { label: 'SUV',              maxSpeed: 34, reverseSpeed: 13, accel: 19, brake: 30, turnRate: 1.9,  grip: 4.8, hitRadius: 2.25, camDist: 8.8,  camHeight: 3.9, maxHp: 440 },
+  pickup:            { label: 'Pickup',           maxSpeed: 33, reverseSpeed: 12, accel: 18, brake: 29, turnRate: 1.85, grip: 4.6, hitRadius: 2.35, camDist: 9.2,  camHeight: 3.9, maxHp: 450 },
+  coupe:             { label: 'Coupe',            maxSpeed: 44, reverseSpeed: 16, accel: 28, brake: 38, turnRate: 2.3,  grip: 5.5, hitRadius: 1.95, camDist: 8.0,  camHeight: 3.3, maxHp: 300 },
 };
 
 /** Detailed 3D weapon model — uses real uploaded GLBs for PP-19 Vityaz, PP-19 Bizon, AK-47 Scoped & VSS Vintorez! */
@@ -187,8 +192,8 @@ function wrapWithContactShadow(model: THREE.Group, rx: number, rz: number): THRE
   return g;
 }
 
-/** Realistic drivable vehicle meshes — uses real uploaded GLBs for Ford Transit, VAZ-2101 & Ural-4320! */
-export function createVehicleModel(kind: VehicleKind, color: number, assets?: LoadedGameAssets | null): THREE.Group {
+/** Realistic drivable vehicle meshes — uses ONLY real uploaded GLB car models (no fake procedural box cars). */
+export function createVehicleModel(kind: VehicleKind, _color: number, assets?: LoadedGameAssets | null): THREE.Group | null {
   if (kind === 'ford_transit' && assets?.fordTransitScene) {
     return wrapWithContactShadow(assets.fordTransitScene.clone(true), 1.55, 3.05);
   }
@@ -198,84 +203,22 @@ export function createVehicleModel(kind: VehicleKind, color: number, assets?: Lo
   if (kind === 'ural_4320' && assets?.ural4320Scene) {
     return wrapWithContactShadow(assets.ural4320Scene.clone(true), 1.85, 3.85);
   }
-
-  const g = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.36, metalness: 0.48 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e2328, roughness: 0.72, metalness: 0.25 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1a3038, roughness: 0.1, metalness: 0.9, transparent: true, opacity: 0.78 });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.9 });
-  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-
-  const w = kind === 'buggy' ? 1.85 : kind === 'coupe' || kind === 'vaz_2101' ? 1.92 : kind === 'ural_4320' ? 2.48 : 2.16;
-  const len = kind === 'ural_4320' ? 6.6 : kind === 'ford_transit' ? 5.1 : kind === 'pickup' ? 4.6 : kind === 'suv' ? 4.2 : 3.9;
-  const bodyH = kind === 'ford_transit' ? 1.65 : kind === 'ural_4320' ? 1.25 : kind === 'suv' ? 0.85 : kind === 'coupe' ? 0.58 : 0.68;
-
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(w, bodyH, len), paint);
-  chassis.position.y = 0.72 + bodyH * 0.3;
-  chassis.castShadow = true;
-  chassis.receiveShadow = true;
-  g.add(chassis);
-
-  if (kind !== 'buggy') {
-    const cabH = kind === 'suv' ? 0.78 : kind === 'coupe' ? 0.56 : 0.7;
-    const cabL = kind === 'suv' ? len * 0.58 : kind === 'pickup' ? len * 0.38 : len * 0.46;
-    const cabZ = kind === 'pickup' ? -0.35 : 0.15;
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, cabH, cabL), paint);
-    cab.position.set(0, 0.72 + bodyH * 0.75 + cabH * 0.45, cabZ);
-    cab.castShadow = true;
-    const ws = new THREE.Mesh(new THREE.BoxGeometry(w * 0.82, cabH * 0.72, cabL * 1.04), glassMat);
-    ws.position.copy(cab.position);
-    ws.position.y -= 0.03;
-    g.add(cab, ws);
-  } else {
-    // Open tactical roll-cage
-    const barGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.55, 6);
-    [-0.78, 0.78].forEach((bx) => {
-      const b1 = new THREE.Mesh(barGeo, darkMat);
-      b1.position.set(bx, 1.48, -0.35);
-      b1.rotation.x = 0.4;
-      const b2 = new THREE.Mesh(barGeo, darkMat);
-      b2.position.set(bx, 1.48, 0.65);
-      b2.rotation.x = -0.35;
-      g.add(b1, b2);
-    });
-    const topBar = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.08, 1.45), darkMat);
-    topBar.position.set(0, 2.02, 0.15);
-    g.add(topBar);
+  if (kind === 'chevy_optra' && assets?.chevyOptraScene) {
+    return wrapWithContactShadow(assets.chevyOptraScene.clone(true), 1.35, 2.55);
   }
-
-  // Headlights & Taillights
-  [-w * 0.34, w * 0.34].forEach((lx) => {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.08), lightMat);
-    hl.position.set(lx, 0.92, -len * 0.5 - 0.01);
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.08), tailMat);
-    tl.position.set(lx, 0.94, len * 0.5 + 0.01);
-    g.add(hl, tl);
-  });
-
-  // 4 articulated wheels
-  const wheelRad = kind === 'suv' || kind === 'pickup' ? 0.46 : 0.4;
-  const wheelPositions: Array<[number, number]> = [
-    [-w * 0.48, -len * 0.33],
-    [w * 0.48, -len * 0.33],
-    [-w * 0.48, len * 0.33],
-    [w * 0.48, len * 0.33],
-  ];
-  for (const [wx, wz] of wheelPositions) {
-    const wheel = new THREE.Group();
-    wheel.name = 'wheel';
-    wheel.position.set(wx, wheelRad, wz);
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(wheelRad, wheelRad, 0.32, 14), tireMat);
-    tire.rotation.z = Math.PI / 2;
-    tire.castShadow = true;
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(wheelRad * 0.55, wheelRad * 0.55, 0.34, 8), darkMat);
-    rim.rotation.z = Math.PI / 2;
-    wheel.add(tire, rim);
-    g.add(wheel);
+  if (kind === 'chevy_cobalt' && assets?.chevyCobaltScene) {
+    return wrapWithContactShadow(assets.chevyCobaltScene.clone(true), 1.35, 2.55);
   }
-
-  return g;
+  if (kind === 'chevy_trailblazer' && assets?.chevyTrailblazerScene) {
+    return wrapWithContactShadow(assets.chevyTrailblazerScene.clone(true), 1.55, 2.85);
+  }
+  if (kind === 'chevy_tahoe' && assets?.chevyTahoeScene) {
+    return wrapWithContactShadow(assets.chevyTahoeScene.clone(true), 1.65, 2.95);
+  }
+  if (kind === 'chevy_silverado' && assets?.chevySilveradoScene) {
+    return wrapWithContactShadow(assets.chevySilveradoScene.clone(true), 1.75, 3.25);
+  }
+  return null;
 }
 
 /** Heavy Armored Tank tactical cover landmark. */
@@ -672,3 +615,111 @@ export function createInstancedGrassGeometry(): THREE.BufferGeometry {
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   return geo;
 }
+
+/** Grounded residential house model placed immediately so houses are always visible at 100% load. */
+export function createProceduralHouseModel(variant: number, mats: MaterialLibrary): THREE.Group {
+  const g = new THREE.Group();
+  const wallColors = [0xd8cfc2, 0xc9d2cf, 0xd4be9e, 0xc2c6cc];
+  const roofColors = [0x6e3a2c, 0x3b4956, 0x4b5548, 0x7a4b32];
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: wallColors[variant % wallColors.length],
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: roofColors[variant % roofColors.length],
+    roughness: 0.78,
+    metalness: 0.08,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x3a322c, roughness: 0.86, metalness: 0.05 });
+  const winMat = new THREE.MeshStandardMaterial({ color: 0x264152, roughness: 0.16, metalness: 0.65 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5d4027, roughness: 0.9, metalness: 0.02 });
+
+  // Stone foundation slab
+  const base = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.7, 9.0), mats.stone);
+  base.position.y = 0.25;
+  base.receiveShadow = true;
+  g.add(base);
+
+  // Main two-story residential body
+  const body = new THREE.Mesh(new THREE.BoxGeometry(9.8, 5.2, 7.8), wallMat);
+  body.position.y = 3.1;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // Pitched gabled roof with overhang
+  const roofGeo = new THREE.ConeGeometry(7.2, 2.7, 4);
+  roofGeo.rotateY(Math.PI / 4);
+  const roof = new THREE.Mesh(roofGeo, roofMat);
+  roof.scale.set(1.06, 1.0, 0.88);
+  roof.position.y = 7.0;
+  roof.castShadow = true;
+  roof.receiveShadow = true;
+  g.add(roof);
+
+  // Front porch awning & wooden posts
+  const porch = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.26, 2.4), roofMat);
+  porch.position.set(0, 2.95, 4.8);
+  g.add(porch);
+  [-1.85, 1.85].forEach((px) => {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.5, 0.24), woodMat);
+    post.position.set(px, 1.7, 5.7);
+    g.add(post);
+  });
+
+  // Door & windows on front/back
+  const door = new THREE.Mesh(new THREE.BoxGeometry(1.35, 2.35, 0.16), woodMat);
+  door.position.set(0, 1.75, 3.92);
+  g.add(door);
+
+  const winGeo = new THREE.BoxGeometry(1.35, 1.15, 0.16);
+  const frameGeo = new THREE.BoxGeometry(1.52, 1.32, 0.1);
+  [
+    [-3.0, 2.2, 3.92], [3.0, 2.2, 3.92],
+    [-3.0, 4.45, 3.92], [0, 4.45, 3.92], [3.0, 4.45, 3.92],
+    [-3.0, 2.2, -3.92], [3.0, 2.2, -3.92], [0, 4.45, -3.92],
+  ].forEach(([wx, wy, wz]) => {
+    const fr = new THREE.Mesh(frameGeo, trimMat);
+    fr.position.set(wx, wy, wz);
+    const gl = new THREE.Mesh(winGeo, winMat);
+    gl.position.set(wx, wy, wz + (wz > 0 ? 0.04 : -0.04));
+    g.add(fr, gl);
+  });
+
+  return g;
+}
+
+/** Visible sea perimeter boundary buoys & coastal warning markers lining WORLD_RADIUS. */
+export function buildWorldBoundaryMarkers(worldRadius: number): THREE.Group {
+  const g = new THREE.Group();
+  const buoyGeo = new THREE.CylinderGeometry(0.85, 1.25, 3.2, 8);
+  const capGeo = new THREE.SphereGeometry(0.75, 8, 6);
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48, metalness: 0.2 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.52, metalness: 0.1 });
+  const rockGeo = new THREE.DodecahedronGeometry(6.5, 0);
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.94, metalness: 0.02 });
+
+  const count = 48;
+  const r = worldRadius - 12;
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const buoy = new THREE.Mesh(buoyGeo, i % 2 === 0 ? redMat : whiteMat);
+    buoy.position.set(x, 1.1, z);
+    const cap = new THREE.Mesh(capGeo, i % 2 === 0 ? whiteMat : redMat);
+    cap.position.set(x, 3.0, z);
+    g.add(buoy, cap);
+
+    if (i % 3 === 0) {
+      const rock = new THREE.Mesh(rockGeo, rockMat);
+      rock.position.set(Math.cos(a) * (worldRadius + 16), 1.8 + (i % 4) * 1.4, Math.sin(a) * (worldRadius + 16));
+      rock.scale.set(1.8 + (i % 3) * 0.6, 0.9 + (i % 2) * 0.8, 1.6);
+      rock.rotation.y = a;
+      g.add(rock);
+    }
+  }
+  return g;
+}
+

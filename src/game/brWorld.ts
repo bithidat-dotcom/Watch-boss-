@@ -5,6 +5,7 @@ import {
   createEmptyGameAssets,
   findRightHandBone,
   loadEssentialGameAssets,
+  loadSilveradoTruckAsset,
   loadUralTruckAsset,
   releaseCachedGameAssets,
   streamRemainingGameAssets,
@@ -16,10 +17,12 @@ import { SurvivalAudio } from './audio';
 import {
   VEHICLE_SPECS,
   buildRoadsAndBridges,
+  buildWorldBoundaryMarkers,
   createCampTentModel,
   createCoverProp,
   createInstancedGrassGeometry,
   createLootPickupMesh,
+  createProceduralHouseModel,
   createTankCoverModel,
   createVehicleModel,
   createWeaponMesh,
@@ -38,6 +41,7 @@ import type {
   ZoneState,
 } from './netTypes';
 import {
+  BRIDGE_DEFS,
   CAMP_TENT_SITES,
   CONCRETE_BUILDING_SITES,
   HOUSE_SITES,
@@ -47,6 +51,7 @@ import {
   WATER_TANK_SITES,
   WORLD_RADIUS,
   biomeAt,
+  distToSegment,
   fbm,
   groundHeightAt,
   hash2D,
@@ -115,6 +120,8 @@ export interface BrHudSnapshot {
   hitmarkerHeadshot: boolean;
   hitmarkerKill: boolean;
   hurtBy: string;
+  spawnAnimating?: boolean;
+  spawnProgress?: number;
   pointerLocked: boolean;
   assetsProgress: number;
   assetsLabel: string;
@@ -150,6 +157,7 @@ export interface BrWorldCallbacks {
   onSendVehicleUpdate: (vehicleId: string, x: number, y: number, z: number, yaw: number, speed: number) => void;
   onSendVehicleRoadkill: (vehicleId: string, targetId: string, speed: number) => void;
   onWebglContextLost?: (lost: boolean) => void;
+  onFatalError?: (reason: string) => void;
 }
 
 interface RemoteAvatar {
@@ -268,12 +276,28 @@ export class BattleRoyaleWorld {
   private treeMixers: THREE.AnimationMixer[] = [];
   private realTreeSpots: Array<{ x: number; y: number; z: number; rotY: number; scale: number; tint: number }> = [];
   private oakTreeSpots: Array<{ x: number; y: number; z: number; rotY: number; scale: number; tint: number }> = [];
+  private lowPolyTreeSpots: Array<{ x: number; y: number; z: number; rotY: number; scale: number; tint: number }> = [];
   private realTreeMeshes: THREE.InstancedMesh[] = [];
   private oakTreeMeshes: THREE.InstancedMesh[] = [];
+  private lowPolyTreeMeshes: THREE.InstancedMesh[] = [];
   private tropicalMesh: THREE.InstancedMesh | null = null;
   private grassMesh: THREE.InstancedMesh | null = null;
   private circleColliders: CircleCollider[] = [];
   private boxColliders: BoxCollider[] = [];
+  private houseGroup = new THREE.Group();
+  private houseCollidersAdded = false;
+  private isTouchDevice = false;
+  private spawnAnimTimer = 0;
+  private readonly spawnAnimDuration = 1.65;
+  private waterRipples: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; age: number; maxAge: number }> = [];
+  private waterSplashParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number }> = [];
+  private waterRippleGeo = new THREE.RingGeometry(0.42, 0.68, 18);
+  private waterSplashGeo = new THREE.SphereGeometry(0.11, 5, 4);
+  private waterSplashMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.85 });
+  private waterRippleAccum = 0;
+  private wasInWater = false;
+  private swimVx = 0;
+  private swimVz = 0;
 
   // Local player & Viewmodel
   private youId = '';
@@ -370,12 +394,16 @@ export class BattleRoyaleWorld {
   private carRoll = 0;
   private carPitch = 0;
   private carShake = 0;
+  private carSuspY = 0;
+  private carSuspVy = 0;
+  private lastSafeCarX = 0;
+  private lastSafeCarZ = 68;
   private matchActive = false;
 
   // World entities synced from server
   private remoteAvatars = new Map<string, RemoteAvatar>();
   private lootMap = new Map<string, { data: LootNetState; mesh: THREE.Group }>();
-  private vehicleMap = new Map<string, { data: VehicleNetState; mesh: THREE.Group }>();
+  private vehicleMap = new Map<string, { data: VehicleNetState; mesh: THREE.Group | null }>();
   private tracers: TracerFX[] = [];
   private bloodParticles: BloodParticle[] = [];
   private bloodPools: Array<{ mesh: THREE.Mesh; life: number }> = [];
@@ -423,6 +451,7 @@ export class BattleRoyaleWorld {
   private pointerLocked = false;
   private touchMove = { x: 0, y: 0 };
   private touchLook = { dx: 0, dy: 0 };
+  private touchDrive = { gas: false, brake: false, handbrake: false, left: false, right: false };
   private lastSendStateAt = 0;
   private lastHudAt = 0;
   private rafId = 0;
@@ -461,8 +490,11 @@ export class BattleRoyaleWorld {
       this.isSoftwareGl = false;
     }
 
-    const isCompact = Math.min(window.innerWidth, window.innerHeight) < 768;
-    renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isCompact ? 1.2 : 1.5));
+    this.isTouchDevice =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || (navigator.maxTouchPoints ?? 0) > 0);
+    const isCompact = Math.min(window.innerWidth, window.innerHeight) < 768 || this.isTouchDevice;
+    renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isCompact ? 1.15 : 1.5));
     renderer.setSize(
       Math.max(1, container.clientWidth || window.innerWidth),
       Math.max(1, container.clientHeight || window.innerHeight),
@@ -520,11 +552,13 @@ export class BattleRoyaleWorld {
     this.clouds = this.buildClouds();
     this.scene.add(this.clouds);
 
-    // Massive flatter smooth multi-island terrain
+    // Massive flatter smooth multi-island terrain + perimeter sea boundary buoys
     this.scene.add(this.buildTerrain());
     this.waterMesh = this.buildWater();
     this.scene.add(this.waterMesh);
     this.scene.add(buildRoadsAndBridges());
+    this.scene.add(buildWorldBoundaryMarkers(WORLD_RADIUS));
+    this.scene.add(this.houseGroup);
 
     // Build clean Lobby 3D Character & Weapon Showcase Stage
     this.lobbyStage = new THREE.Group();
@@ -740,8 +774,8 @@ export class BattleRoyaleWorld {
       this.renderer.setPixelRatio(1.0);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
-      (this.scene.fog as THREE.FogExp2).density = q === 'low' ? 0.0028 : 0.0018;
-      this.clouds.visible = q !== 'low';
+      (this.scene.fog as THREE.FogExp2).density = q === 'low' ? 0.0019 : 0.0016;
+      this.clouds.visible = true;
       if (this.currentShadowSize !== 0) {
         this.currentShadowSize = 0;
         this.sunLight.shadow.map?.dispose();
@@ -811,34 +845,23 @@ export class BattleRoyaleWorld {
   }
 
   private buildClouds(): THREE.Group {
-    // Lightweight soft placeholder clouds until dubai_clouds.glb finishes loading
-    const g = new THREE.Group();
-    const mat = new THREE.MeshBasicMaterial({ color: 0xf4f8fc, transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide });
-    const planeGeo = new THREE.PlaneGeometry(86, 42);
-    for (let i = 0; i < 20; i++) {
-      const m = new THREE.Mesh(planeGeo, mat);
-      m.rotation.x = -Math.PI / 2;
-      m.rotation.z = hash2D(i, 7) * Math.PI;
-      m.position.set((hash2D(i, 1) - 0.5) * 1360, 148 + hash2D(i, 2) * 34, (hash2D(i, 3) - 0.5) * 1360);
-      g.add(m);
-    }
-    return g;
+    // Only real 3D clouds from dubai_clouds.glb are added once loaded (no fake puff spheres).
+    return new THREE.Group();
   }
 
   private upgradeRealSkyClouds(loaded: LoadedGameAssets): void {
     if (!loaded.dubaiCloudsScene) return;
     this.clouds.clear();
-    const count = this.isSoftwareGl ? 18 : 34;
+    const count = this.isSoftwareGl ? 14 : 26;
     for (let i = 0; i < count; i++) {
       const c = loaded.dubaiCloudsScene.clone(true);
-      const w = 78 + hash2D(i, 9) * 86;
-      const d = 52 + hash2D(i, 15) * 62;
-      c.scale.set(w, 1, d);
-      c.rotation.y = hash2D(i, 13) * Math.PI * 2;
+      const s = 1.6 + hash2D(i, 19) * 1.9;
+      c.scale.set(s * 1.45, s * 0.9, s * 1.25);
+      c.rotation.y = hash2D(i, 29) * Math.PI * 2;
       c.position.set(
-        (hash2D(i, 1) - 0.5) * 1440,
-        134 + hash2D(i, 2) * 48,
-        (hash2D(i, 3) - 0.5) * 1440,
+        (hash2D(i, 31) - 0.5) * 1240,
+        78 + hash2D(i, 37) * 48,
+        (hash2D(i, 41) - 0.5) * 1240,
       );
       this.clouds.add(c);
     }
@@ -957,8 +980,9 @@ export class BattleRoyaleWorld {
     nx: number,
     nz: number,
     radius: number,
+    forVehicle = false,
   ): { x: number; z: number; hit: boolean; hitNx: number; hitNz: number } {
-    const bound = WORLD_RADIUS - Math.max(2, radius + 1);
+    const bound = WORLD_RADIUS - Math.max(4, radius + 3);
     let x = nx;
     let z = nz;
     let hit = false;
@@ -967,11 +991,37 @@ export class BattleRoyaleWorld {
 
     // 2 solid resolution passes eliminate corner tunneling between trees, buildings, and walls
     for (let pass = 0; pass < 2; pass++) {
-      // 1. Invisible outer world boundary walls (blocks BOTH players and cars!)
+      // 1. Solid outer island perimeter boundary (blocks BOTH players and cars!)
       if (x < -bound) { x = -bound; hit = true; hitNx = 1; hitNz = 0; }
       else if (x > bound) { x = bound; hit = true; hitNx = -1; hitNz = 0; }
       if (z < -bound) { z = -bound; hit = true; hitNx = 0; hitNz = 1; }
       else if (z > bound) { z = bound; hit = true; hitNx = 0; hitNz = -1; }
+
+      // 1b. Bridge guardrail containment so players & cars stay safely on bridge decks across water
+      for (const b of BRIDGE_DEFS) {
+        const vx = b.x2 - b.x1;
+        const vz = b.z2 - b.z1;
+        const len2 = vx * vx + vz * vz;
+        if (len2 < 1e-6) continue;
+        const t = ((x - b.x1) * vx + (z - b.z1) * vz) / len2;
+        if (t > 0.04 && t < 0.96) {
+          const projX = b.x1 + vx * t;
+          const projZ = b.z1 + vz * t;
+          const dx = x - projX;
+          const dz = z - projZ;
+          const latDist = Math.hypot(dx, dz);
+          const safeHalfW = Math.max(2.0, b.width * 0.45 - radius * 0.35);
+          if (latDist > safeHalfW && latDist < b.width * 0.85 && groundHeightAt(x, z) < WATER_LEVEL + 0.4) {
+            const nxB = -dx / latDist;
+            const nzB = -dz / latDist;
+            x = projX + (dx / latDist) * safeHalfW;
+            z = projZ + (dz / latDist) * safeHalfW;
+            hit = true;
+            hitNx = nxB;
+            hitNz = nzB;
+          }
+        }
+      }
 
       // 2. Solid rotated box colliders (Houses, Concrete Buildings, Camp Tents, Armored Tanks, Barriers, Crates)
       for (const b of this.boxColliders) {
@@ -1029,12 +1079,49 @@ export class BattleRoyaleWorld {
           hitNz = nzz;
         }
       }
+
+      // 4. Vehicle-vs-Vehicle solid collision when driving (only for vehicles with real loaded GLB meshes)
+      if (forVehicle) {
+        for (const v of this.vehicleMap.values()) {
+          if (!v.mesh || v.data.id === this.activeVehicleId) continue;
+          const otherSpec = VEHICLE_SPECS[v.data.kind] ?? VEHICLE_SPECS.suv;
+          const dx = x - v.data.x;
+          const dz = z - v.data.z;
+          const minD = otherSpec.hitRadius + radius * 0.88;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < minD * minD && d2 > 1e-6) {
+            const d = Math.sqrt(d2);
+            const push = minD - d;
+            const nxx = dx / d;
+            const nzz = dz / d;
+            x += nxx * push;
+            z += nzz * push;
+            hit = true;
+            hitNx = nxx;
+            hitNz = nzz;
+          }
+        }
+      }
     }
 
     return { x, z, hit, hitNx, hitNz };
   }
 
   private populateEnvironment(): void {
+    // 0. Solid residential houses on EVERY HOUSE_SITE immediately (upgraded seamlessly to house_jp.glb!)
+    this.houseGroup.clear();
+    HOUSE_SITES.forEach((hs, idx) => {
+      const hModel = createProceduralHouseModel(idx, this.mats);
+      const y = groundHeightAt(hs.x, hs.z);
+      hModel.position.set(hs.x, y - 0.08, hs.z);
+      hModel.rotation.y = hs.rotY;
+      this.houseGroup.add(hModel);
+      if (!this.houseCollidersAdded) {
+        this.addBoxCollider(hs.x, hs.z, 4.9, 4.1, hs.rotY);
+      }
+    });
+    this.houseCollidersAdded = true;
+
     // 1. Armored Tanks with solid rotated box colliders
     for (const t of TANK_COVER_SITES) {
       const tank = createTankCoverModel();
@@ -1096,17 +1183,19 @@ export class BattleRoyaleWorld {
       this.addBoxCollider(x, z, 1.7, 0.52, a);
     }
 
-    // 5. Generate MULTI-VARIANT REAL 3D tree placements mixed together in the same groves!
-    // Variant A: tree_animate.glb (3 draw calls) | Variant B: merged oak_trees.glb (2 draw calls)
-    const animTarget = this.isSoftwareGl ? 28 : 54;
-    const oakTarget = this.isSoftwareGl ? 40 : 86;
-    const totalTarget = animTarget + oakTarget;
+    // 5. Generate MULTI-VARIANT REAL 3D tree placements mixed together across groves!
+    // Variant A: tree_animate.glb | Variant B: oak_trees.glb | Variant C: tree_low_poly.glb
+    const animTarget = this.isSoftwareGl ? 24 : 48;
+    const oakTarget = this.isSoftwareGl ? 36 : 76;
+    const lowPolyTarget = this.isSoftwareGl ? 24 : 46;
+    const totalTarget = animTarget + oakTarget + lowPolyTarget;
     this.realTreeSpots = [];
     this.oakTreeSpots = [];
+    this.lowPolyTreeSpots = [];
     const placedTrees: Array<{ x: number; z: number }> = [];
 
     for (let i = 0; i < totalTarget * 9; i++) {
-      if (this.realTreeSpots.length + this.oakTreeSpots.length >= totalTarget) break;
+      if (this.realTreeSpots.length + this.oakTreeSpots.length + this.lowPolyTreeSpots.length >= totalTarget) break;
       const x = (hash2D(i, 11) - 0.5) * 1020;
       const z = (hash2D(i, 23) - 0.5) * 1020;
       if (
@@ -1137,9 +1226,14 @@ export class BattleRoyaleWorld {
       const tint = leafPalette[Math.floor(hash2D(i, 37) * leafPalette.length)];
       const spot = { x, y: h - 0.14, z, rotY, scale, tint };
 
-      // Alternate between Oak and Animated tree species right in the SAME groves!
-      const useOak = this.oakTreeSpots.length < oakTarget && (hash2D(i, 73) < 0.62 || this.realTreeSpots.length >= animTarget);
-      if (useOak) {
+      // Fit-place-wise mix: Low-poly stylized trees thrive in Emerald Camp, Mainland meadows & Coral Atoll
+      const rPick = hash2D(i, 73);
+      if (
+        this.lowPolyTreeSpots.length < lowPolyTarget &&
+        (rPick < 0.34 || b === 'grass' || (this.oakTreeSpots.length >= oakTarget && this.realTreeSpots.length >= animTarget))
+      ) {
+        this.lowPolyTreeSpots.push(spot);
+      } else if (this.oakTreeSpots.length < oakTarget && (rPick < 0.76 || this.realTreeSpots.length >= animTarget)) {
         this.oakTreeSpots.push(spot);
       } else {
         this.realTreeSpots.push(spot);
@@ -1278,11 +1372,11 @@ export class BattleRoyaleWorld {
         treeMat4.copy(dummy.matrix);
         finalMat4.multiplyMatrices(treeMat4, part.localMatrix);
         inst.setMatrixAt(i, finalMat4);
-        if (part.kind === 'bark') {
-          col.setHex(0xc8ad8d);
+        if (part.kind === 'bark' || part.kind === 'baked' || part.kind === 'branch') {
+          // Preserve natural brown wood/bark colors & baked tree textures (never tint trunks green!)
+          col.setHex(0xffffff);
         } else {
           col.setHex(sp.tint);
-          if (part.kind === 'branch') col.multiplyScalar(0.84);
         }
         inst.setColorAt(i, col);
       }
@@ -1379,6 +1473,8 @@ export class BattleRoyaleWorld {
         this.scene.add(bClone);
         this.addBoxCollider(cb.x, cb.z, tpl.hx, tpl.hz, cb.rotY);
       }
+    } else if (key === 'lowPolyTrees') {
+      this.buildInstancedTreeBatch(loaded.lowPolyTreeParts, this.lowPolyTreeSpots, this.lowPolyTreeMeshes);
     } else if (key === 'oakTrees') {
       this.buildInstancedTreeBatch(loaded.oakInstancedParts, this.oakTreeSpots, this.oakTreeMeshes);
     } else if (key === 'treeAnimate') {
@@ -1403,13 +1499,14 @@ export class BattleRoyaleWorld {
         }
       }
     } else if (key === 'houseJp' && loaded.houseJpScene) {
+      // Replace instant procedural houses seamlessly with real Japanese residential GLB houses
+      this.houseGroup.clear();
       for (const hs of HOUSE_SITES) {
         const y = groundHeightAt(hs.x, hs.z);
         const hClone = loaded.houseJpScene.clone(true);
         hClone.position.set(hs.x, y - 0.06, hs.z);
         hClone.rotation.y = hs.rotY;
-        this.scene.add(hClone);
-        this.addBoxCollider(hs.x, hs.z, loaded.houseJpHalfExtents.hx, loaded.houseJpHalfExtents.hz, hs.rotY);
+        this.houseGroup.add(hClone);
       }
     } else if (key === 'smallTree' && loaded.smallTreeScene) {
       const smallSpots: Array<[number, number, number]> = [
@@ -1445,11 +1542,24 @@ export class BattleRoyaleWorld {
       }
     } else if (key === 'vehicles') {
       for (const v of this.vehicleMap.values()) {
-        if (v.data.kind === 'ford_transit' || v.data.kind === 'vaz_2101') {
+        if (
+          v.data.kind === 'ford_transit' ||
+          v.data.kind === 'vaz_2101' ||
+          v.data.kind === 'chevy_optra' ||
+          v.data.kind === 'chevy_cobalt' ||
+          v.data.kind === 'chevy_trailblazer' ||
+          v.data.kind === 'chevy_tahoe'
+        ) {
           const replacement = createVehicleModel(v.data.kind, v.data.color, loaded);
-          replacement.position.copy(v.mesh.position);
-          replacement.rotation.copy(v.mesh.rotation);
-          this.scene.remove(v.mesh);
+          if (!replacement) continue;
+          if (v.mesh) {
+            replacement.position.copy(v.mesh.position);
+            replacement.rotation.copy(v.mesh.rotation);
+            this.scene.remove(v.mesh);
+          } else {
+            replacement.position.set(v.data.x, v.data.y, v.data.z);
+            replacement.rotation.y = v.data.yaw;
+          }
           this.scene.add(replacement);
           v.mesh = replacement;
         }
@@ -1478,6 +1588,7 @@ export class BattleRoyaleWorld {
     const loaded = createEmptyGameAssets();
     this.assets = loaded;
 
+    const lightweightMode = this.graphicsQuality === 'low' || this.isTouchDevice;
     await loadEssentialGameAssets(
       loaded,
       (label, pct) => {
@@ -1490,12 +1601,16 @@ export class BattleRoyaleWorld {
         if (this.disposed || signal?.aborted) return;
         this.handleAssetReady(key, partialAssets);
       },
-      { signal, perFileTimeoutMs: 7_500 },
+      { signal, perFileTimeoutMs: lightweightMode ? 9_000 : 14_000, lightweightMode },
     );
     if (this.disposed || signal?.aborted) return;
+    if (loaded.failedUrls.length >= 6) {
+      this.cb.onFatalError?.('Critical 3D world objects failed to load cleanly.');
+      throw new Error('Critical 3D world objects failed to load cleanly.');
+    }
     loaded.ready = true;
     this.assetsReady = true;
-    this.assetsLabel = 'Battlefield ready';
+    this.assetsLabel = 'Map complete!';
     this.assetsProgress = 100;
     onProgress?.(this.assetsLabel, 100);
   }
@@ -1519,20 +1634,48 @@ export class BattleRoyaleWorld {
       { signal: ctrl.signal, perFileTimeoutMs: 20_000, lightweightMode },
     ).then(() => {
       if (this.disposed || ctrl.signal.aborted || !this.assets) return;
-      return loadUralTruckAsset().then((ural) => {
-        if (!ural || this.disposed || ctrl.signal.aborted || !this.assets) return;
-        this.assets.ural4320Scene = ural;
-        for (const v of this.vehicleMap.values()) {
-          if (v.data.kind === 'ural_4320') {
-            const replacement = createVehicleModel('ural_4320', v.data.color, this.assets);
-            replacement.position.copy(v.mesh.position);
-            replacement.rotation.copy(v.mesh.rotation);
-            this.scene.remove(v.mesh);
-            this.scene.add(replacement);
-            v.mesh = replacement;
+      return Promise.all([
+        loadUralTruckAsset().then((ural) => {
+          if (!ural || this.disposed || ctrl.signal.aborted || !this.assets) return;
+          this.assets.ural4320Scene = ural;
+          for (const v of this.vehicleMap.values()) {
+            if (v.data.kind === 'ural_4320') {
+              const replacement = createVehicleModel('ural_4320', v.data.color, this.assets);
+              if (!replacement) continue;
+              if (v.mesh) {
+                replacement.position.copy(v.mesh.position);
+                replacement.rotation.copy(v.mesh.rotation);
+                this.scene.remove(v.mesh);
+              } else {
+                replacement.position.set(v.data.x, v.data.y, v.data.z);
+                replacement.rotation.y = v.data.yaw;
+              }
+              this.scene.add(replacement);
+              v.mesh = replacement;
+            }
           }
-        }
-      });
+        }),
+        loadSilveradoTruckAsset().then((silverado) => {
+          if (!silverado || this.disposed || ctrl.signal.aborted || !this.assets) return;
+          this.assets.chevySilveradoScene = silverado;
+          for (const v of this.vehicleMap.values()) {
+            if (v.data.kind === 'chevy_silverado') {
+              const replacement = createVehicleModel('chevy_silverado', v.data.color, this.assets);
+              if (!replacement) continue;
+              if (v.mesh) {
+                replacement.position.copy(v.mesh.position);
+                replacement.rotation.copy(v.mesh.rotation);
+                this.scene.remove(v.mesh);
+              } else {
+                replacement.position.set(v.data.x, v.data.y, v.data.z);
+                replacement.rotation.y = v.data.yaw;
+              }
+              this.scene.add(replacement);
+              v.mesh = replacement;
+            }
+          }
+        }),
+      ]);
     });
   }
 
@@ -1798,13 +1941,17 @@ export class BattleRoyaleWorld {
       this.lootMap.set(l.id, { data: l, mesh });
     }
 
-    for (const v of this.vehicleMap.values()) this.scene.remove(v.mesh);
+    for (const v of this.vehicleMap.values()) {
+      if (v.mesh) this.scene.remove(v.mesh);
+    }
     this.vehicleMap.clear();
     for (const v of vehicles) {
       const mesh = createVehicleModel(v.kind, v.color, this.assets);
-      mesh.position.set(v.x, v.y, v.z);
-      mesh.rotation.y = v.yaw;
-      this.scene.add(mesh);
+      if (mesh) {
+        mesh.position.set(v.x, v.y, v.z);
+        mesh.rotation.y = v.yaw;
+        this.scene.add(mesh);
+      }
       this.vehicleMap.set(v.id, { data: v, mesh });
     }
 
@@ -1821,6 +1968,14 @@ export class BattleRoyaleWorld {
       this.helmetLv = me.helmetLv;
       this.helmetDur = me.helmetDur;
     }
+
+    // Reset facing & trigger smooth cinematic spawn drop/glide animation when map finishes at 100%!
+    this.yaw = 0.08;
+    this.pitch = -0.05;
+    this.spawnAnimTimer = this.spawnAnimDuration;
+    this.wasInWater = false;
+    this.swimVx = 0;
+    this.swimVz = 0;
 
     this.applyWorldTick(entities, vehicles, zone, this.aliveCount);
     this.forceResize();
@@ -1935,8 +2090,10 @@ export class BattleRoyaleWorld {
       const entry = this.vehicleMap.get(v.id);
       if (entry && v.id !== this.activeVehicleId) {
         entry.data = v;
-        entry.mesh.position.set(v.x, v.y, v.z);
-        entry.mesh.rotation.y = v.yaw;
+        if (entry.mesh) {
+          entry.mesh.position.set(v.x, v.y, v.z);
+          entry.mesh.rotation.y = v.yaw;
+        }
       }
     }
   }
@@ -2042,6 +2199,10 @@ export class BattleRoyaleWorld {
   public setTouchMove(x: number, y: number): void {
     this.touchMove.x = x;
     this.touchMove.y = y;
+  }
+
+  public setTouchDriveControl(control: 'gas' | 'brake' | 'handbrake' | 'left' | 'right', active: boolean): void {
+    this.touchDrive[control] = active;
   }
 
   public addTouchLook(dx: number, dy: number): void {
@@ -2197,6 +2358,9 @@ export class BattleRoyaleWorld {
       this.carPitch = 0;
       this.carRoll = 0;
       this.carShake = 0;
+      this.carSuspY = 0;
+      this.carSuspVy = 0;
+      this.touchDrive = { gas: false, brake: false, handbrake: false, left: false, right: false };
       this.px = res.x;
       this.py = exitY;
       this.pz = res.z;
@@ -2207,6 +2371,10 @@ export class BattleRoyaleWorld {
     const nv = this.findNearestVehicle(6.2);
     if (nv) {
       this.activeVehicleId = nv.data.id;
+      this.lastSafeCarX = nv.data.x;
+      this.lastSafeCarZ = nv.data.z;
+      this.carSuspY = 0;
+      this.carSuspVy = 0;
       this.stance = 'drive';
       this.cb.onSendVehicleEnter(nv.data.id);
       return;
@@ -2220,7 +2388,12 @@ export class BattleRoyaleWorld {
 
   public requestPointerLock(): void {
     this.audio.unlock();
-    this.renderer.domElement.requestPointerLock?.();
+    if (this.isTouchDevice) return;
+    try {
+      this.renderer.domElement.requestPointerLock?.();
+    } catch {
+      // ignore pointer lock rejections
+    }
   }
 
   public releasePointerLock(): void {
@@ -2251,9 +2424,10 @@ export class BattleRoyaleWorld {
     let best: { data: VehicleNetState; mesh: THREE.Group } | null = null;
     let bestD = maxDist;
     for (const v of this.vehicleMap.values()) {
+      if (!v.mesh) continue;
       if (v.data.driverId && v.data.driverId !== this.youId) continue;
       const d = Math.hypot(v.data.x - this.px, v.data.z - this.pz);
-      if (d < bestD) { bestD = d; best = v; }
+      if (d < bestD) { bestD = d; best = { data: v.data, mesh: v.mesh }; }
     }
     return best;
   }
@@ -2425,7 +2599,7 @@ export class BattleRoyaleWorld {
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
         this.dragLooking = true;
-        if (!this.pointerLocked) {
+        if (!this.pointerLocked && !this.isTouchDevice) {
           try { this.renderer.domElement.requestPointerLock?.(); } catch { /* ignore */ }
         }
       }
@@ -2528,14 +2702,45 @@ export class BattleRoyaleWorld {
     this.lastFrame = now;
     this.clockTime += dt;
 
-    // Animated water & drifting clouds
-    this.mats.waterBump.offset.x += dt * 0.032;
-    this.mats.waterBump.offset.y += dt * 0.02;
+    // Animated ocean waves & drifting volumetric + GLB clouds
+    this.mats.waterBump.offset.x += dt * 0.036;
+    this.mats.waterBump.offset.y += dt * 0.022;
+    this.waterMesh.position.y = WATER_LEVEL + Math.sin(this.clockTime * 1.15) * 0.06;
     if (this.clouds.visible) {
       this.clouds.children.forEach((c, i) => {
-        c.position.x += dt * (1.4 + (i % 3) * 0.45);
-        if (c.position.x > 740) c.position.x = -740;
+        c.position.x += dt * (1.8 + (i % 4) * 0.5);
+        if (c.position.x > 720) c.position.x = -720;
       });
+    }
+
+    // Expanding water ripple rings
+    for (let i = this.waterRipples.length - 1; i >= 0; i--) {
+      const rp = this.waterRipples[i];
+      rp.age += dt;
+      if (rp.age >= rp.maxAge) {
+        this.scene.remove(rp.mesh);
+        rp.mat.dispose();
+        this.waterRipples.splice(i, 1);
+      } else {
+        const k = rp.age / rp.maxAge;
+        const sc = 1.0 + k * 3.8;
+        rp.mesh.scale.set(sc, sc, 1);
+        rp.mat.opacity = 0.72 * (1 - k);
+      }
+    }
+
+    // Water splash droplets
+    for (let i = this.waterSplashParticles.length - 1; i >= 0; i--) {
+      const sp = this.waterSplashParticles[i];
+      sp.life -= dt;
+      sp.vy -= 11.5 * dt;
+      sp.mesh.position.x += sp.vx * dt;
+      sp.mesh.position.y += sp.vy * dt;
+      sp.mesh.position.z += sp.vz * dt;
+      if (sp.life <= 0 || sp.mesh.position.y < WATER_LEVEL - 0.15) {
+        this.scene.remove(sp.mesh);
+        this.waterSplashParticles.splice(i, 1);
+      }
     }
 
     // Animated fire barrels flickering realistically
@@ -2753,7 +2958,15 @@ export class BattleRoyaleWorld {
       }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    try {
+      this.renderer.render(this.scene, this.camera);
+    } catch {
+      this.contextLost = true;
+      cancelAnimationFrame(this.rafId);
+      window.clearTimeout(this.paceTimerId);
+      this.cb.onFatalError?.('3D renderer failed during frame render.');
+      return;
+    }
 
     if (now - this.lastHudAt > 90) {
       this.lastHudAt = now;
@@ -2762,6 +2975,52 @@ export class BattleRoyaleWorld {
 
     this.scheduleNextFrame();
   };
+
+  private spawnWaterRipple(x: number, z: number, scale = 1): void {
+    if (this.waterRipples.length >= 24) {
+      const oldest = this.waterRipples.shift();
+      if (oldest) {
+        this.scene.remove(oldest.mesh);
+        oldest.mat.dispose();
+      }
+    }
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.waterRippleGeo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, WATER_LEVEL + 0.08 + Math.sin(this.clockTime * 1.15) * 0.05, z);
+    mesh.scale.setScalar(scale);
+    this.scene.add(mesh);
+    this.waterRipples.push({ mesh, mat, age: 0, maxAge: 1.05 });
+  }
+
+  private spawnWaterSplash(x: number, z: number, intensity = 1, count = 8): void {
+    const waveY = WATER_LEVEL + Math.sin(this.clockTime * 1.15) * 0.06;
+    for (let i = 0; i < count; i++) {
+      if (this.waterSplashParticles.length >= 40) {
+        const oldest = this.waterSplashParticles.shift();
+        if (oldest) this.scene.remove(oldest.mesh);
+      }
+      const mesh = new THREE.Mesh(this.waterSplashGeo, this.waterSplashMat);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (1.6 + Math.random() * 2.8) * intensity;
+      mesh.position.set(x + Math.cos(ang) * 0.25, waveY + 0.14, z + Math.sin(ang) * 0.25);
+      mesh.scale.setScalar(0.65 + Math.random() * 0.9 * intensity);
+      this.scene.add(mesh);
+      this.waterSplashParticles.push({
+        mesh,
+        vx: Math.cos(ang) * spd,
+        vy: (2.8 + Math.random() * 3.4) * intensity,
+        vz: Math.sin(ang) * spd,
+        life: 0.42 + Math.random() * 0.36,
+      });
+    }
+  }
 
   private stepLocalPlayer(dt: number, now: number): void {
     // Allow keyboard yaw turning fallback if user plays on trackpad without pointer lock
@@ -2831,9 +3090,16 @@ export class BattleRoyaleWorld {
     if (this.keys.has('KeyA')) moveR -= 1;
     if (Math.abs(this.touchMove.y) > 0.08) moveF = -this.touchMove.y;
     if (Math.abs(this.touchMove.x) > 0.08) moveR = this.touchMove.x;
+    if (this.activeVehicleId) {
+      if (this.touchDrive.gas) moveF = Math.max(moveF, 1);
+      if (this.touchDrive.brake) moveF = Math.min(moveF, -1);
+      if (this.touchDrive.left) moveR -= 1;
+      if (this.touchDrive.right) moveR += 1;
+    }
 
+    const joyMag = Math.hypot(this.touchMove.x, this.touchMove.y);
     const moving = Math.hypot(moveF, moveR) > 0.05;
-    const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && moving && this.stance === 'stand';
+    const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || joyMag > 0.82) && moving && this.stance === 'stand';
 
     if (this.activeVehicleId) {
       const ventry = this.vehicleMap.get(this.activeVehicleId);
@@ -2841,39 +3107,54 @@ export class BattleRoyaleWorld {
         const spec = VEHICLE_SPECS[ventry.data.kind] ?? VEHICLE_SPECS.suv;
         const onRoad = isOnRoad(ventry.data.x, ventry.data.z, 0.5);
         const surfBiome = biomeAt(ventry.data.x, ventry.data.z);
-        const surfaceGrip = onRoad ? 1.15 : surfBiome === 'snow' || surfBiome === 'desert' ? 0.55 : 0.85;
-        const handbrake = this.keys.has('Space');
+        const curY = surfaceHeightAt(ventry.data.x, ventry.data.z);
+        const inShallowWater = curY < 0.35 && curY > -1.05;
+        const surfaceGrip = inShallowWater ? 0.52 : onRoad ? 1.22 : surfBiome === 'snow' || surfBiome === 'desert' ? 0.62 : 0.9;
+        const handbrake = this.keys.has('Space') || this.touchDrive.handbrake;
 
-        // Realistic throttle / reverse / braking + drag
         const fwdX = -Math.sin(this.yaw);
         const fwdZ = -Math.cos(this.yaw);
         const rightX = Math.cos(this.yaw);
         const rightZ = -Math.sin(this.yaw);
 
+        // Current ground slope ahead vs behind for downhill momentum / uphill resistance
+        const preF = surfaceHeightAt(ventry.data.x + fwdX * 2.1, ventry.data.z + fwdZ * 2.1);
+        const preB = surfaceHeightAt(ventry.data.x - fwdX * 2.1, ventry.data.z - fwdZ * 2.1);
+        const curSlopePitch = Math.atan2(preF - preB, 4.2);
+
         let fSpd = this.carVx * fwdX + this.carVz * fwdZ;
         let latSpd = this.carVx * rightX + this.carVz * rightZ;
 
+        // Downhill assist / uphill gravity pull
+        fSpd -= Math.sin(curSlopePitch) * 14.5 * dt;
+
         if (moveF > 0) {
-          fSpd += spec.accel * (onRoad ? 1.08 : 0.92) * dt;
+          fSpd += spec.accel * (onRoad ? 1.12 : inShallowWater ? 0.62 : 0.94) * dt;
         } else if (moveF < 0) {
-          fSpd -= (fSpd > 0.8 ? spec.brake : spec.accel * 0.65) * dt;
+          fSpd -= (fSpd > 0.8 ? spec.brake : spec.accel * 0.68) * dt;
         } else {
-          fSpd *= Math.pow(onRoad ? 0.45 : 0.28, dt);
+          fSpd *= Math.pow(onRoad ? 0.52 : inShallowWater ? 0.16 : 0.34, dt);
         }
 
         if (handbrake) {
-          fSpd *= Math.pow(0.22, dt);
+          fSpd *= Math.pow(0.24, dt);
         }
-        fSpd = Math.max(-spec.reverseSpeed, Math.min(spec.maxSpeed, fSpd));
+        if (inShallowWater) {
+          fSpd *= Math.pow(0.42, dt);
+        }
+        const surfaceTopSpeed = inShallowWater ? spec.maxSpeed * 0.45 : onRoad ? spec.maxSpeed : spec.maxSpeed * 0.88;
+        fSpd = Math.max(-spec.reverseSpeed, Math.min(surfaceTopSpeed, fSpd));
 
-        // Speed-sensitive steering (more responsive at cruise, natural arc at high speed)
-        const speedNorm = Math.min(1, Math.abs(fSpd) / 10);
+        // Progressive speed-sensitive steering (responsive at mid cruise, composed at top speed)
+        const absSpd = Math.abs(fSpd);
+        const speedNorm = Math.min(1, absSpd / 8.5);
+        const highSpeedDamp = absSpd > 22 ? Math.max(0.68, 1 - (absSpd - 22) / 36) : 1;
         const steerSign = fSpd >= -0.2 ? 1 : -1;
-        const steerRate = spec.turnRate * (handbrake ? 1.45 : 1.0) * speedNorm;
+        const steerRate = spec.turnRate * (handbrake ? 1.48 : 1.0) * speedNorm * highSpeedDamp;
         this.yaw -= moveR * steerRate * dt * steerSign;
 
         // Lateral tire grip / drift damping
-        const gripDamp = handbrake ? 1.4 : spec.grip * surfaceGrip;
+        const gripDamp = handbrake ? 1.35 : spec.grip * surfaceGrip;
         latSpd *= Math.exp(-gripDamp * dt);
 
         // Recompose world velocity
@@ -2885,14 +3166,13 @@ export class BattleRoyaleWorld {
         this.carVz = nFwdZ * fSpd + nRightZ * latSpd;
         this.vehicleSpeed = fSpd;
 
-        // Collision against invisible world boundary walls, houses, camp tents, tanks & EVERY real 3D tree!
+        // Collision against perimeter boundaries, bridge guardrails, houses, tents, tanks, trees & OTHER VEHICLES
         const nextX = ventry.data.x + this.carVx * dt;
         const nextZ = ventry.data.z + this.carVz * dt;
-        const colRes = this.resolveCollisions(nextX, nextZ, spec.hitRadius);
+        const colRes = this.resolveCollisions(nextX, nextZ, spec.hitRadius, true);
         const ny = surfaceHeightAt(colRes.x, colRes.z);
 
         if (colRes.hit) {
-          // Realistic bounce-back reflection + momentum loss + crash shake!
           const vn = this.carVx * colRes.hitNx + this.carVz * colRes.hitNz;
           if (vn < 0) {
             const impact = Math.abs(vn);
@@ -2903,40 +3183,73 @@ export class BattleRoyaleWorld {
             this.vehicleSpeed *= -0.28;
             if (impact > 4) {
               this.carShake = Math.min(0.65, impact * 0.03);
+              this.carSuspVy -= Math.min(2.6, impact * 0.14);
               this.audio.playHurt();
             }
           }
         }
 
-        if (ny > -0.35) {
-          // Terrain slope pitch & roll alignment + dynamic suspension squat/lean!
+        if (ny > -1.05) {
+          if (ny > 0.08) {
+            this.lastSafeCarX = colRes.x;
+            this.lastSafeCarZ = colRes.z;
+          }
+
+          const carInWater = ny < 0.35;
+          const waveBob = carInWater ? Math.sin(this.clockTime * 3.1 + colRes.x * 0.2) * 0.08 : 0;
+
+          // Vertical suspension spring-damper for terrain bumps
+          const dyTerrain = ny - ventry.data.y;
+          if (Math.abs(dyTerrain) > 0.015) {
+            this.carSuspVy += Math.max(-2.2, Math.min(2.2, -dyTerrain * 5.2));
+          }
+          const suspAccel = -this.carSuspY * 92 - this.carSuspVy * 12;
+          this.carSuspVy += suspAccel * dt;
+          this.carSuspY = Math.max(-0.24, Math.min(0.28, this.carSuspY + this.carSuspVy * dt));
+
+          // Terrain slope pitch & roll alignment + dynamic suspension squat/lean
           const hF = surfaceHeightAt(colRes.x + nFwdX * 2.1, colRes.z + nFwdZ * 2.1);
           const hB = surfaceHeightAt(colRes.x - nFwdX * 2.1, colRes.z - nFwdZ * 2.1);
           const hR = surfaceHeightAt(colRes.x + nRightX * 1.1, colRes.z + nRightZ * 1.1);
           const hL = surfaceHeightAt(colRes.x - nRightX * 1.1, colRes.z - nRightZ * 1.1);
           const slopePitch = Math.atan2(hF - hB, 4.2);
           const slopeRoll = Math.atan2(hL - hR, 2.2);
-          const targetPitch = slopePitch + (moveF < 0 && fSpd > 2 ? -0.055 : moveF > 0 ? 0.03 : 0);
-          const targetRoll = slopeRoll + moveR * Math.min(1, Math.abs(fSpd) / 18) * 0.09;
-          this.carPitch += (targetPitch - this.carPitch) * Math.min(1, dt * 8);
-          this.carRoll += (targetRoll - this.carRoll) * Math.min(1, dt * 8);
+          const targetPitch = slopePitch + (moveF < 0 && fSpd > 2 ? -0.06 : moveF > 0 ? 0.032 : 0);
+          const targetRoll = slopeRoll + moveR * Math.min(1, absSpd / 18) * 0.095;
+          this.carPitch += (targetPitch - this.carPitch) * Math.min(1, dt * 8.5);
+          this.carRoll += (targetRoll - this.carRoll) * Math.min(1, dt * 8.5);
 
+          const visualY = carInWater ? Math.max(ny, WATER_LEVEL - 0.36) + waveBob : ny;
           ventry.data.x = colRes.x;
           ventry.data.z = colRes.z;
           ventry.data.y = ny;
           ventry.data.yaw = this.yaw;
           ventry.data.speed = this.vehicleSpeed;
-          ventry.mesh.position.set(colRes.x, ny, colRes.z);
-          ventry.mesh.rotation.order = 'YXZ';
-          ventry.mesh.rotation.set(this.carPitch, this.yaw, this.carRoll);
-          ventry.mesh.traverse((o) => {
-            if (o.name === 'wheel') o.rotation.x -= this.vehicleSpeed * dt * 2.3;
-          });
+          if (ventry.mesh) {
+            ventry.mesh.position.set(colRes.x, visualY + this.carSuspY, colRes.z);
+            ventry.mesh.rotation.order = 'YXZ';
+            ventry.mesh.rotation.set(this.carPitch, this.yaw, this.carRoll);
+            ventry.mesh.traverse((o) => {
+              if (o.name === 'wheel' || /wheel|tire|tyre|rim/i.test(o.name)) {
+                o.rotation.x -= this.vehicleSpeed * dt * 2.3;
+              }
+            });
+          }
           this.px = colRes.x;
-          this.py = ny;
+          this.py = Math.max(visualY, visualY + this.carSuspY);
           this.pz = colRes.z;
 
-          // Instant Roadkill — SPOT DEAD on hitting enemy/bot while moving!
+          // Car water wading ripples & spray droplets
+          if (carInWater && absSpd > 1.2) {
+            this.waterRippleAccum += dt * (2.5 + Math.min(6, absSpd * 0.35));
+            if (this.waterRippleAccum >= 1) {
+              this.waterRippleAccum = 0;
+              this.spawnWaterRipple(colRes.x, colRes.z, 1.8);
+              this.spawnWaterSplash(colRes.x + nFwdX * 1.1, colRes.z + nFwdZ * 1.1, Math.min(1.4, absSpd / 12), 5);
+            }
+          }
+
+          // Instant Roadkill on hitting enemy/bot while moving
           const curSpd = Math.hypot(this.carVx, this.carVz);
           if (curSpd >= 3.6) {
             for (const av of this.remoteAvatars.values()) {
@@ -2951,6 +3264,7 @@ export class BattleRoyaleWorld {
                 this.hitmarkerHeadshot = true;
                 this.hitmarkerKill = true;
                 this.carShake = 0.45;
+                this.carSuspVy -= 1.8;
                 this.audio.playHitmarker(true, true);
                 this.cb.onSendVehicleRoadkill(this.activeVehicleId, av.id, curSpd);
               }
@@ -2959,11 +3273,24 @@ export class BattleRoyaleWorld {
 
           this.cb.onSendVehicleUpdate(this.activeVehicleId, colRes.x, ny, colRes.z, this.yaw, this.vehicleSpeed);
         } else {
-          // Stop driving into deep ocean
-          this.carVx *= -0.35;
-          this.carVz *= -0.35;
-          this.vehicleSpeed *= -0.35;
-          this.carShake = 0.25;
+          // Hydro-lock dry-shore recovery: bounce and nudge gently back toward last safe shore
+          const toSafeX = this.lastSafeCarX - ventry.data.x;
+          const toSafeZ = this.lastSafeCarZ - ventry.data.z;
+          const safeDist = Math.max(0.01, Math.hypot(toSafeX, toSafeZ));
+          ventry.data.x += (toSafeX / safeDist) * Math.min(safeDist, 0.95);
+          ventry.data.z += (toSafeZ / safeDist) * Math.min(safeDist, 0.95);
+          ventry.data.y = Math.max(-0.55, surfaceHeightAt(ventry.data.x, ventry.data.z));
+          if (ventry.mesh) ventry.mesh.position.set(ventry.data.x, ventry.data.y, ventry.data.z);
+          this.px = ventry.data.x;
+          this.py = ventry.data.y;
+          this.pz = ventry.data.z;
+          this.carVx *= -0.25;
+          this.carVz *= -0.25;
+          this.vehicleSpeed *= -0.25;
+          this.carShake = 0.28;
+          this.spawnWaterSplash(ventry.data.x, ventry.data.z, 1.15, 7);
+          this.spawnWaterRipple(ventry.data.x, ventry.data.z, 2.0);
+          this.cb.onSendVehicleUpdate(this.activeVehicleId, ventry.data.x, ventry.data.y, ventry.data.z, this.yaw, this.vehicleSpeed);
         }
       }
       this.carShake = Math.max(0, this.carShake - dt * 1.4);
@@ -2992,22 +3319,73 @@ export class BattleRoyaleWorld {
         vz = ((this._fwd.z * moveF + this._right.z * moveR) / len) * speed * airScale;
       }
 
+      const preGroundY = surfaceHeightAt(this.px, this.pz);
+      const inWater = groundHeightAt(this.px, this.pz) < WATER_LEVEL - 0.12 && preGroundY < WATER_LEVEL + 0.22;
+
+      if (inWater) {
+        // Real water drag & buoyant swim propulsion
+        const swimTargetSpeed = sprinting ? 5.9 : 4.2;
+        let tvx = 0;
+        let tvz = 0;
+        if (moving) {
+          this._fwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+          this._right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+          const len = Math.max(1, Math.hypot(moveF, moveR));
+          tvx = ((this._fwd.x * moveF + this._right.x * moveR) / len) * swimTargetSpeed;
+          tvz = ((this._fwd.z * moveF + this._right.z * moveR) / len) * swimTargetSpeed;
+        }
+        const dragRate = moving ? 4.4 : 3.2;
+        this.swimVx += (tvx - this.swimVx) * Math.min(1, dt * dragRate);
+        this.swimVz += (tvz - this.swimVz) * Math.min(1, dt * dragRate);
+        vx = this.swimVx;
+        vz = this.swimVz;
+      } else {
+        this.swimVx *= Math.exp(-8 * dt);
+        this.swimVz *= Math.exp(-8 * dt);
+      }
+
       const resolved = this.resolveCollisions(this.px + vx * dt, this.pz + vz * dt, 0.58);
       this.px = resolved.x;
       this.pz = resolved.z;
 
       const groundY = surfaceHeightAt(this.px, this.pz);
-      const inWater = groundHeightAt(this.px, this.pz) < WATER_LEVEL - 0.12 && groundY < WATER_LEVEL + 0.2;
+      const nowInWater = groundHeightAt(this.px, this.pz) < WATER_LEVEL - 0.12 && groundY < WATER_LEVEL + 0.22;
       if (this.coyoteTimer > 0) this.coyoteTimer -= dt;
       if (this.jumpBufferTimer > 0) this.jumpBufferTimer -= dt;
       this.landDip *= Math.exp(-11 * dt);
 
-      if (inWater) {
-        this.py = Math.max(WATER_LEVEL - 0.55, groundY);
-        this.vy = 0;
+      if (nowInWater) {
+        const waveY = WATER_LEVEL + Math.sin(this.clockTime * 1.6 + this.px * 0.25) * 0.08;
+        const floatY = Math.max(waveY - 0.52, groundY);
+        if (!this.wasInWater) {
+          this.spawnWaterSplash(this.px, this.pz, Math.min(1.4, Math.max(0.65, Math.abs(this.vy) / 8)), 10);
+          this.spawnWaterRipple(this.px, this.pz, 1.45);
+          this.audio.playLand(0.45);
+        }
+        // Buoyancy spring to keep player gently bobbing at wave height
+        const buoyForce = (floatY - this.py) * 18.0 - this.vy * 5.6;
+        this.vy += buoyForce * dt;
+        this.py = Math.max(groundY, this.py + this.vy * dt);
         this.grounded = true;
         this.peakFallVy = 0;
         this.stance = 'swim';
+
+        const swimSpd = Math.hypot(this.swimVx, this.swimVz);
+        this.waterRippleAccum += dt * (swimSpd > 0.45 ? 2.4 + swimSpd * 0.22 : 0.75);
+        if (this.waterRippleAccum >= 1) {
+          this.waterRippleAccum = 0;
+          this.spawnWaterRipple(this.px, this.pz, swimSpd > 0.45 ? 1.1 : 0.8);
+          if (swimSpd > 0.9) this.spawnWaterSplash(this.px, this.pz, 0.52, 3);
+        }
+
+        // Allow jumping up onto shallow shoreline
+        if (this.jumpBufferTimer > 0 && groundY > WATER_LEVEL - 0.95) {
+          this.vy = 7.4;
+          this.grounded = false;
+          this.jumpBufferTimer = 0;
+          this.stance = 'jump';
+          this.spawnWaterSplash(this.px, this.pz, 0.85, 6);
+        }
       } else {
         this.vy -= 21.0 * dt;
         if (this.vy < this.peakFallVy) this.peakFallVy = this.vy;
@@ -3038,9 +3416,13 @@ export class BattleRoyaleWorld {
           this.grounded = false;
           this.coyoteTimer = 0.12;
         }
+        if (this.wasInWater && this.stance === 'swim') {
+          this.stance = 'stand';
+        }
       }
+      this.wasInWater = nowInWater;
 
-      if (moving && this.grounded && !inWater) {
+      if (moving && this.grounded && !nowInWater) {
         this.stepAccum += dt * (sprinting ? 2.75 : 1.85);
         this.bobPhase += dt * (sprinting ? 14.5 : 9.2);
         if (this.stepAccum >= 1) {
@@ -3076,7 +3458,29 @@ export class BattleRoyaleWorld {
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
     this.camera.updateProjectionMatrix();
 
-    if (this.activeVehicleId) {
+    if (this.spawnAnimTimer > 0 && !this.activeVehicleId) {
+      this.spawnAnimTimer = Math.max(0, this.spawnAnimTimer - dt);
+      const t = 1 - this.spawnAnimTimer / this.spawnAnimDuration;
+      const ease = 1 - Math.pow(1 - t, 3);
+      const eyeY = this.py + eyeH;
+      const startBack = 14.0;
+      const startUp = 10.5;
+      const curBack = startBack * (1 - ease);
+      const curUp = startUp * (1 - ease);
+      const swirl = Math.sin((1 - ease) * Math.PI) * 3.8;
+      this.camera.position.set(
+        this.px + Math.sin(this.yaw) * curBack + Math.cos(this.yaw) * swirl,
+        eyeY + curUp,
+        this.pz + Math.cos(this.yaw) * curBack - Math.sin(this.yaw) * swirl,
+      );
+      this._camTarget.set(
+        this.px - Math.sin(this.yaw) * (ease * 6.0),
+        this.py + 1.2 + ease * (eyeH - 1.2),
+        this.pz - Math.cos(this.yaw) * (ease * 6.0),
+      );
+      this.camera.lookAt(this._camTarget);
+      this.viewmodelPivot.visible = t > 0.88;
+    } else if (this.activeVehicleId) {
       const ventry = this.vehicleMap.get(this.activeVehicleId);
       const spec = ventry ? (VEHICLE_SPECS[ventry.data.kind] ?? VEHICLE_SPECS.suv) : VEHICLE_SPECS.suv;
       const dist = spec.camDist;
@@ -3150,7 +3554,8 @@ export class BattleRoyaleWorld {
     } else {
       const nv = this.findNearestVehicle(6.2);
       if (nv) {
-        prompt = { key: 'F', label: `Drive ${nv.data.kind.toUpperCase()}`, detail: `HP ${nv.data.hp}` };
+        const label = VEHICLE_SPECS[nv.data.kind]?.label ?? nv.data.kind.toUpperCase();
+        prompt = { key: 'F', label: `Drive ${label}`, detail: `HP ${nv.data.hp}` };
       } else {
         const nl = this.findNearestLoot(5.4);
         if (nl) {
@@ -3229,7 +3634,9 @@ export class BattleRoyaleWorld {
         z: a.group.position.z,
         isBot: a.id.startsWith('bot_'),
       })),
-      minimapVehicles: Array.from(this.vehicleMap.values()).map((v) => ({ x: v.data.x, z: v.data.z })),
+      minimapVehicles: Array.from(this.vehicleMap.values())
+        .filter((v) => Boolean(v.mesh))
+        .map((v) => ({ x: v.data.x, z: v.data.z })),
       minimapLootCount: this.lootMap.size,
       muted: this.audio.isMuted(),
       rosterId: this.rosterId,
@@ -3239,6 +3646,8 @@ export class BattleRoyaleWorld {
       skillCooldownMax: AURA_ROSTER_BY_ID[this.rosterId].skill.cooldownSec,
       skillActiveTimer: this.skillActiveTimer,
       skillAccentHex: AURA_ROSTER_BY_ID[this.rosterId].skill.accentHex,
+      spawnAnimating: this.spawnAnimTimer > 0,
+      spawnProgress: this.spawnAnimTimer > 0 ? Math.max(0, Math.min(1, 1 - this.spawnAnimTimer / this.spawnAnimDuration)) : 1,
     });
   }
 
@@ -3256,6 +3665,24 @@ export class BattleRoyaleWorld {
     this.lobbySoldierAnim?.dispose();
     for (const r of this.remoteAvatars.values()) r.fallbackAnim?.dispose();
     this.remoteAvatars.clear();
+    for (const bp of this.bloodPools) {
+      this.scene.remove(bp.mesh);
+      (bp.mesh.material as THREE.Material).dispose();
+    }
+    this.bloodPools = [];
+    for (const tr of this.tracers) {
+      this.scene.remove(tr.line);
+      tr.line.geometry.dispose();
+      tr.mat.dispose();
+    }
+    this.tracers = [];
+    for (const p of this.bloodParticles) this.scene.remove(p.mesh);
+    this.bloodParticles = [];
+    this.fireClusters = [];
+    this.treeMixers = [];
+    this.realTreeMeshes = [];
+    this.oakTreeMeshes = [];
+    this.lowPolyTreeMeshes = [];
     for (const sb of this.soccerBalls) {
       this.scene.remove(sb.group);
       const core = sb.group.children[0] as THREE.Mesh | undefined;
@@ -3269,6 +3696,16 @@ export class BattleRoyaleWorld {
     this.bloodGeo.dispose();
     this.bloodMat.dispose();
     this.poolGeo.dispose();
+    for (const rp of this.waterRipples) {
+      this.scene.remove(rp.mesh);
+      rp.mat.dispose();
+    }
+    this.waterRipples = [];
+    for (const sp of this.waterSplashParticles) this.scene.remove(sp.mesh);
+    this.waterSplashParticles = [];
+    this.waterRippleGeo.dispose();
+    this.waterSplashGeo.dispose();
+    this.waterSplashMat.dispose();
     // Dispose scene geometries & materials to prevent RAM leaks when returning to Lobby
     this.scene.traverse((obj) => {
       const m = obj as THREE.Mesh;

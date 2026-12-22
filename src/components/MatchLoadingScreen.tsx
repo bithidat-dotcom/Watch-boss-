@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { AlertTriangle, RotateCcw, X } from 'lucide-react';
 import type { LoadingSnapshot } from '../game/matchLifecycle';
 import { AURA_ROSTER_BY_ID, type AuraRosterId } from '../game/roster';
+import { attemptSafeAutoRestart, triggerManualSafeRestart } from '../game/safeRecovery';
 
 export const LOADING_SPLASH_BG = '/assets/aistudio/Gemini_Generated_Image_ae410fb8fa30b680_cc28ef67.jpeg';
 
@@ -10,6 +12,7 @@ interface MatchLoadingScreenProps {
   onCancel?: () => void;
   onRetry?: () => void;
   bootMode?: boolean;
+  returnToLobby?: boolean;
 }
 
 const MODE_LABELS: Record<string, string> = {
@@ -28,10 +31,18 @@ export function MatchLoadingScreen({
   onCancel,
   onRetry,
   bootMode = false,
+  returnToLobby = false,
 }: MatchLoadingScreenProps) {
   const roster = AURA_ROSTER_BY_ID[rosterId];
   const pct = Math.max(0, Math.min(100, loading.progress));
   const hasError = Boolean(loading.error);
+  const [bgErr, setBgErr] = useState(false);
+  const [rosterErr, setRosterErr] = useState(false);
+
+  const handleBgError = () => {
+    setBgErr(true);
+    attemptSafeAutoRestart('Loading background image failed');
+  };
 
   return (
     <div
@@ -40,15 +51,23 @@ export function MatchLoadingScreen({
       onDragStart={(e) => e.preventDefault()}
     >
       {/* Full vivid 16:9 Loading Page Artwork */}
-      <img
-        src={LOADING_SPLASH_BG}
-        alt="Aura Boyes Loading"
-        draggable={false}
-        referrerPolicy="no-referrer"
-        onDragStart={(e) => e.preventDefault()}
-        onContextMenu={(e) => e.preventDefault()}
-        className="absolute inset-0 w-full h-full object-cover object-center game-img-locked"
-      />
+      {!bgErr ? (
+        <img
+          src={LOADING_SPLASH_BG}
+          alt="Aura Boyes Loading"
+          draggable={false}
+          referrerPolicy="no-referrer"
+          onError={handleBgError}
+          onDragStart={(e) => e.preventDefault()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="absolute inset-0 w-full h-full object-cover object-center game-img-locked loading-bg-animate"
+        />
+      ) : (
+        <div
+          className="absolute inset-0"
+          style={{ background: 'linear-gradient(135deg, #09090b 0%, #450a0a 52%, #18181b 100%)' }}
+        />
+      )}
 
       {/* Bottom readability scrim only — keeps WATCH BOSS logo & all flying characters bright & clear */}
       <div
@@ -69,7 +88,11 @@ export function MatchLoadingScreen({
             AURA BOYES
           </div>
           <span className="text-xs font-semibold text-zinc-200 tracking-wide">
-            {bootMode ? 'GAME STARTING' : `${MODE_LABELS[loading.mode] ?? loading.mode} · ${roster.name.toUpperCase()}`}
+            {returnToLobby
+              ? 'RETURNING TO LOBBY'
+              : bootMode
+                ? 'GAME STARTING'
+                : `${MODE_LABELS[loading.mode] ?? loading.mode} · ${roster.name.toUpperCase()}`}
           </span>
         </div>
       </header>
@@ -101,23 +124,35 @@ export function MatchLoadingScreen({
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold game-btn"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold game-btn"
                 >
                   <RotateCcw className="w-4 h-4" /> Retry
                 </button>
               )}
+              <button
+                type="button"
+                onClick={triggerManualSafeRestart}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-bold game-btn"
+              >
+                <RotateCcw className="w-4 h-4" /> Safe Restart
+              </button>
             </div>
           </div>
         ) : (
           <div className="space-y-2.5">
             <div className="flex items-end justify-between gap-4">
               <div className="flex items-center gap-3 min-w-0">
-                {!bootMode && (
+                {!bootMode && !rosterErr && (
                   <div className="w-11 h-11 bg-zinc-900/90 border border-white/25 overflow-hidden shrink-0">
                     <img
                       src={roster.imagePath}
                       alt={roster.name}
                       draggable={false}
+                      referrerPolicy="no-referrer"
+                      onError={() => {
+                        setRosterErr(true);
+                        attemptSafeAutoRestart(`Roster portrait failed: ${roster.id}`);
+                      }}
                       className="w-full h-full object-cover object-top scale-125 game-img-locked"
                     />
                   </div>
@@ -127,11 +162,13 @@ export function MatchLoadingScreen({
                     className="text-2xl font-bold tracking-tight text-white leading-none hud-text-shadow"
                     style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
                   >
-                    {bootMode
-                      ? 'AURA BOYES · INITIALIZING'
-                      : loading.phase === 'MatchLoadingComplete'
-                        ? 'READY TO DEPLOY'
-                        : 'DEPLOYING TO ISLAND'}
+                    {returnToLobby
+                      ? 'RETURNING TO LOBBY'
+                      : bootMode
+                        ? 'AURA BOYES · INITIALIZING'
+                        : loading.phase === 'MatchLoadingComplete'
+                          ? 'READY TO DEPLOY'
+                          : 'DEPLOYING TO ISLAND'}
                   </div>
                   <div className="text-xs font-medium text-zinc-200 mt-1 truncate">
                     {loading.statusText}
@@ -159,26 +196,26 @@ export function MatchLoadingScreen({
               </div>
             </div>
 
-            {/* High-contrast Red & Lime Loading Bar */}
+            {/* High-contrast Red & Lime Animated Loading Bar */}
             <div className="w-full h-3.5 bg-white/20 border border-white/25 overflow-hidden shadow-lg">
               <div
-                className="h-full transition-all duration-150 ease-out"
+                className="h-full transition-all duration-150 ease-out loading-bar-shimmer"
                 style={{
                   width: `${pct}%`,
-                  background: 'linear-gradient(90deg, #dc2626 0%, #ef4444 72%, #a3e635 100%)',
+                  backgroundImage: 'linear-gradient(90deg, #dc2626 0%, #ef4444 45%, #a3e635 72%, #dc2626 100%)',
                 }}
               />
             </div>
 
             <div className="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-zinc-300">
               <span className={pct >= 15 ? 'text-lime-400' : ''}>
-                {bootMode ? '1. Game Engine' : '1. Server Room'}
+                {returnToLobby ? '1. Closing Match' : bootMode ? '1. Game Engine' : '1. Server Room'}
               </span>
               <span className={pct >= 60 ? 'text-lime-400' : ''}>
-                {bootMode ? '2. Lobby Assets' : '2. Island Map'}
+                {returnToLobby ? '2. Lobby Assets' : bootMode ? '2. Lobby Assets' : '2. Island Map'}
               </span>
               <span className={pct >= 98 ? 'text-lime-400' : ''}>
-                {bootMode ? '3. Entering Lobby' : '3. Deploying'}
+                {returnToLobby ? '3. Entering Lobby' : bootMode ? '3. Entering Lobby' : '3. Deploying'}
               </span>
             </div>
           </div>

@@ -21,7 +21,7 @@ import type {
   VehicleNetState,
   ZoneState,
 } from './src/game/netTypes';
-import { CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, HOUSE_SITES, WORLD_RADIUS, groundHeightAt, surfaceHeightAt } from './src/game/terrain';
+import { CAMP_TENT_SITES, CONCRETE_BUILDING_SITES, HOUSE_SITES, ROAD_SEGMENTS, WORLD_RADIUS, groundHeightAt, surfaceHeightAt } from './src/game/terrain';
 import {
   AMMO_TYPES,
   HEAL_ITEMS,
@@ -141,8 +141,8 @@ function createInitialZone(mode: MapMode): ZoneState {
     centerX: 0,
     centerZ: 0,
     currentRadius: enabled ? startR : WORLD_RADIUS,
-    targetCenterX: enabled ? (Math.random() - 0.5) * 160 : 0,
-    targetCenterZ: enabled ? (Math.random() - 0.5) * 160 : 0,
+    targetCenterX: 0,
+    targetCenterZ: 0,
     targetRadius: enabled ? ZONE_PHASES[0].radius : WORLD_RADIUS,
     timeRemainingSec: enabled ? ZONE_PHASES[0].waitSec : 999,
     shrinking: false,
@@ -160,109 +160,139 @@ function spawnLootForRoom(room: RoomInternal): void {
     room.loot.set(id, { ...l, id, y, picked: false });
   };
 
-  // Spawn loot neatly outside house pads and around every compound
-  for (const hs of HOUSE_SITES) {
+  // Fixed deterministic loot rings outside every house pad (no random spawning)
+  HOUSE_SITES.forEach((hs, hIdx) => {
     for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + Math.random() * 0.4;
-      const dist = 8.5 + Math.random() * 7;
+      const a = hs.rotY + (i / 6) * Math.PI * 2;
+      const dist = 10.5 + (i % 2) * 2.5;
       const x = hs.x + Math.cos(a) * dist;
       const z = hs.z + Math.sin(a) * dist;
-      const roll = Math.random();
-      if (roll < 0.44) {
-        const w = WEAPONS[crypto.randomInt(WEAPONS.length)];
+      const slot = (hIdx * 6 + i) % 10;
+      if (slot < 4) {
+        const w = WEAPONS[(hIdx * 3 + i) % WEAPONS.length];
         addLoot({ kind: 'weapon', itemId: w.id, qty: 1, x, z });
         if (w.ammoType !== 'none') {
           addLoot({ kind: 'ammo', itemId: w.ammoType, qty: Math.max(30, w.magSize * 2), x: x + 1.2, z: z + 0.9 });
         }
-      } else if (roll < 0.64) {
-        const ammo = AMMO_TYPES[crypto.randomInt(AMMO_TYPES.length)];
+      } else if (slot < 6) {
+        const ammo = AMMO_TYPES[(hIdx + i) % AMMO_TYPES.length];
         addLoot({ kind: 'ammo', itemId: ammo, qty: ammo === 'Heavy Belt' ? 100 : 50, x, z });
-      } else if (roll < 0.76) {
-        const lv = (Math.random() < 0.45 ? 1 : Math.random() < 0.75 ? 2 : 3) as 1 | 2 | 3;
+      } else if (slot === 6) {
+        const lv = (((hIdx + i) % 3) + 1) as 1 | 2 | 3;
         addLoot({ kind: 'vest', itemId: 'vest', level: lv, qty: 1, x, z });
-      } else if (roll < 0.88) {
-        const lv = (Math.random() < 0.45 ? 1 : Math.random() < 0.75 ? 2 : 3) as 1 | 2 | 3;
+      } else if (slot === 7) {
+        const lv = (((hIdx + i + 1) % 3) + 1) as 1 | 2 | 3;
         addLoot({ kind: 'helmet', itemId: 'helmet', level: lv, qty: 1, x, z });
       } else {
-        const hKey = (Math.random() < 0.48 ? 'bandage' : Math.random() < 0.74 ? 'energy_drink' : 'medkit') as keyof typeof HEAL_ITEMS;
+        const hKeys: Array<keyof typeof HEAL_ITEMS> = ['bandage', 'energy_drink', 'medkit'];
+        const hKey = hKeys[(hIdx + i) % hKeys.length];
         addLoot({ kind: 'heal', itemId: hKey, qty: hKey === 'bandage' ? 3 : 1, x, z });
       }
     }
-  }
-  // Also spawn gear & new PP-19 SMGs at every Camp Tent site!
-  for (const ts of CAMP_TENT_SITES) {
-    const pickId = Math.random() < 0.34 ? 'pp19_vityaz' : Math.random() < 0.65 ? 'pp19_bizon' : Math.random() < 0.85 ? 'ak47_scoped' : WEAPONS[crypto.randomInt(WEAPONS.length)].id;
+  });
+  // Fixed deterministic weapons at every Camp Tent site
+  CAMP_TENT_SITES.forEach((ts, tIdx) => {
+    const campWeapons = ['pp19_vityaz', 'pp19_bizon', 'ak47_scoped', 'm416'];
+    const pickId = campWeapons[tIdx % campWeapons.length];
     const x = ts.x + Math.cos(ts.rotY) * 2.8;
     const z = ts.z + Math.sin(ts.rotY) * 2.8;
     addLoot({ kind: 'weapon', itemId: pickId, qty: 1, x, z });
-    addLoot({ kind: 'ammo', itemId: pickId === 'ak47_scoped' ? '7.62mm' : '9mm', qty: 60, x: x + 0.9, z: z + 0.7 });
-  }
-  // High-tier loot (AK-47 Scoped & VSS Vintorez) around Ironhaven Concrete Buildings!
-  for (const cb of CONCRETE_BUILDING_SITES) {
+    addLoot({ kind: 'ammo', itemId: pickId === 'ak47_scoped' ? '7.62mm' : pickId === 'm416' ? '5.56mm' : '9mm', qty: 60, x: x + 0.9, z: z + 0.7 });
+  });
+  // Fixed high-tier loot around Ironhaven Concrete Buildings
+  CONCRETE_BUILDING_SITES.forEach((cb, cIdx) => {
     for (let i = 0; i < 4; i++) {
       const a = cb.rotY + (i / 4) * Math.PI * 2;
-      const dist = 10.5 + Math.random() * 4.5;
+      const dist = 12.0;
       const x = cb.x + Math.cos(a) * dist;
       const z = cb.z + Math.sin(a) * dist;
       if (i === 0) {
-        const wId = Math.random() < 0.5 ? 'ak47_scoped' : 'vss_vintorez';
+        const wId = cIdx % 2 === 0 ? 'ak47_scoped' : 'vss_vintorez';
         addLoot({ kind: 'weapon', itemId: wId, qty: 1, x, z });
         addLoot({ kind: 'ammo', itemId: wId === 'ak47_scoped' ? '7.62mm' : '9mm', qty: 60, x: x + 1.0, z: z + 0.8 });
       } else if (i === 1) {
-        addLoot({ kind: 'vest', itemId: 'vest', level: Math.random() < 0.45 ? 3 : 2, qty: 1, x, z });
+        addLoot({ kind: 'vest', itemId: 'vest', level: cIdx % 2 === 0 ? 3 : 2, qty: 1, x, z });
       } else if (i === 2) {
-        addLoot({ kind: 'helmet', itemId: 'helmet', level: Math.random() < 0.45 ? 3 : 2, qty: 1, x, z });
+        addLoot({ kind: 'helmet', itemId: 'helmet', level: cIdx % 2 === 0 ? 3 : 2, qty: 1, x, z });
       } else {
-        addLoot({ kind: 'heal', itemId: Math.random() < 0.5 ? 'medkit' : 'energy_drink', qty: 1, x, z });
+        addLoot({ kind: 'heal', itemId: cIdx % 2 === 0 ? 'medkit' : 'energy_drink', qty: 1, x, z });
       }
     }
-  }
+  });
+}
+
+function pointOnRoad(segIdx: number, t: number, lateralOffset = 0, reverse = false): { x: number; z: number; yaw: number } {
+  const s = ROAD_SEGMENTS[Math.max(0, Math.min(ROAD_SEGMENTS.length - 1, segIdx))];
+  const dx = s.x2 - s.x1;
+  const dz = s.z2 - s.z1;
+  const len = Math.max(0.01, Math.hypot(dx, dz));
+  const nx = -dz / len;
+  const nz = dx / len;
+  const x = s.x1 + dx * t + nx * lateralOffset;
+  const z = s.z1 + dz * t + nz * lateralOffset;
+  const fdx = reverse ? -dx : dx;
+  const fdz = reverse ? -dz : dz;
+  // Vehicle forward vector in brWorld.ts is (-sin(yaw), -cos(yaw))
+  const yaw = Math.atan2(-fdx, -fdz);
+  return { x, z, yaw };
 }
 
 function spawnVehiclesForRoom(room: RoomInternal): void {
   room.vehicles.clear();
-  const spots: Array<[number, number, number, VehicleKind, number]> = [
-    // Showcase the 3 new real 3D vehicles right near spawn clearing & main road!
-    [-12, 60, 0.25, 'vaz_2101', 0xc2410c],
-    [16, 62, -0.35, 'ford_transit', 0xe2e8f0],
-    [28, 72, 1.15, 'ural_4320', 0x3b4d3e],
-    // Mainland Ring Road
-    [-78, 86, 0.0, 'buggy', 0xd97706],
-    [48, 88, 0.1, 'vaz_2101', 0x0f766e],
-    [122, 26, 1.3, 'ford_transit', 0x334155],
-    [110, -44, 1.5, 'suv', 0x3b4d3e],
-    [-12, -138, 0.05, 'ural_4320', 0x3b4d3e],
-    [-106, -34, 1.4, 'pickup', 0xc2b280],
-    [-98, 46, 1.1, 'coupe', 0xb91c1c],
-    // North Ice Mountain Island
-    [-10, -288, 0.15, 'ural_4320', 0x3b4d3e],
-    [14, -310, 1.2, 'ford_transit', 0xf1f5f9],
-    // East Arid Tank Depot
-    [304, 14, 1.55, 'vaz_2101', 0xd97706],
-    [346, -18, 0.1, 'ural_4320', 0x3b4d3e],
-    // South-West Coral Atoll
-    [-254, 232, 0.8, 'buggy', 0xf59e0b],
-    [-278, 258, -0.5, 'vaz_2101', 0x2563eb],
-    // 5th Island: NW Emerald Camp Island
-    [-276, -238, 0.4, 'ural_4320', 0x3b4d3e],
-    [-312, -258, -0.9, 'ford_transit', 0x475569],
-    [-330, -276, 1.6, 'vaz_2101', 0xb91c1c],
-    // NEW 6th Island: NE Ironhaven Concrete District
-    [292, -242, 0.65, 'ford_transit', 0x64748b],
-    [336, -276, -0.75, 'vaz_2101', 0xdc2626],
-    [358, -298, 1.25, 'ural_4320', 0x3b4d3e],
+  // Every single vehicle spawns cleanly ON ROAD_SEGMENTS aligned parallel to the road lane!
+  const roadPlacements: Array<[number, number, number, boolean, VehicleKind, number]> = [
+    // Spawn access road (segment 11: [-88,88] -> [0,68]) — showcase Chevrolet lineup right near player spawn!
+    [11, 0.82, 2.1, true,  'chevy_cobalt',      0x2563eb],
+    [11, 0.62, -2.1, false, 'chevy_trailblazer', 0x991b1b],
+    [11, 0.36, 2.1, true,  'chevy_optra',       0xe2e8f0],
+    // Mainland Ring Road (segments 0..6)
+    [0, 0.25, 2.4, false, 'chevy_cobalt',      0xd97706],
+    [0, 0.55, -2.4, true,  'ural_4320',         0x3b4d3e],
+    [0, 0.82, 2.4, false, 'vaz_2101',          0x0f766e],
+    [1, 0.45, 2.4, false, 'ford_transit',      0x334155],
+    [2, 0.50, -2.4, true,  'chevy_tahoe',       0x18181b],
+    [3, 0.48, 2.4, false, 'ural_4320',         0x3b4d3e],
+    [4, 0.52, -2.4, true,  'chevy_silverado',   0x7f1d1d],
+    [5, 0.45, 2.4, false, 'chevy_optra',       0xb91c1c],
+    [6, 0.40, -2.4, true,  'chevy_trailblazer', 0x334155],
+    // North Ice Mountain Road (segments 13..14)
+    [13, 0.35, 2.0, false, 'chevy_trailblazer', 0x1e293b],
+    [14, 0.55, -2.0, true,  'chevy_tahoe',       0xf1f5f9],
+    // East Arid Depot Road (segments 15..16)
+    [15, 0.42, 2.0, false, 'chevy_silverado',   0xc2410c],
+    [16, 0.55, -2.0, true,  'ural_4320',         0x3b4d3e],
+    // SW Coral Atoll Road (segment 17)
+    [17, 0.42, 2.0, false, 'chevy_optra',       0xf59e0b],
+    [17, 0.78, -2.0, true,  'chevy_cobalt',      0x2563eb],
+    // NW Emerald Camp Road (segments 18..19)
+    [18, 0.45, 2.0, false, 'ural_4320',         0x3b4d3e],
+    [19, 0.35, -2.0, true,  'chevy_trailblazer', 0x475569],
+    [19, 0.78, 2.0, false, 'vaz_2101',          0xb91c1c],
+    // NE Ironhaven Concrete District Boulevard (segments 20..22)
+    [20, 0.48, 2.4, false, 'chevy_tahoe',       0x334155],
+    [21, 0.42, -2.2, true,  'chevy_cobalt',      0xdc2626],
+    [22, 0.28, 2.0, false, 'chevy_silverado',   0x3f3f46],
+    [22, 0.76, -2.0, true,  'chevy_optra',       0xf8fafc],
   ];
-  spots.forEach(([x, z, yaw, kind, color], i) => {
+  roadPlacements.forEach(([segIdx, t, lat, rev, kind, color], i) => {
     const id = `v_${i + 1}`;
-    const y = surfaceHeightAt(x, z);
-    const maxHp = kind === 'ural_4320' ? 680 : kind === 'ford_transit' || kind === 'suv' || kind === 'pickup' ? 460 : 320;
+    const pos = pointOnRoad(segIdx, t, lat, rev);
+    const y = surfaceHeightAt(pos.x, pos.z);
+    const maxHp =
+      kind === 'ural_4320' ? 680 :
+      kind === 'chevy_silverado' ? 600 :
+      kind === 'chevy_tahoe' ? 520 :
+      kind === 'chevy_trailblazer' ? 480 :
+      kind === 'ford_transit' || kind === 'suv' || kind === 'pickup' ? 460 :
+      kind === 'chevy_optra' || kind === 'chevy_cobalt' ? 340 :
+      320;
     room.vehicles.set(id, {
       id,
       kind,
-      x,
+      x: pos.x,
       y,
-      z,
-      yaw,
+      z: pos.z,
+      yaw: pos.yaw,
       speed: 0,
       hp: maxHp,
       maxHp,
@@ -272,20 +302,31 @@ function spawnVehiclesForRoom(room: RoomInternal): void {
   });
 }
 
-function getSafeSpawnPoint(room: RoomInternal, idx: number, isFirstPlayer = false): { x: number; y: number; z: number } {
-  if (isFirstPlayer) {
-    return { x: 0, y: surfaceHeightAt(0, 68), z: 68 };
-  }
-  const nearPlayers = room.mode === 'explore' ? 35 : 55;
-  for (let tries = 0; tries < 24; tries++) {
-    const angle = (idx / Math.max(1, room.players.size + room.botsCount)) * Math.PI * 2 + tries * 0.45;
-    const dist = 16 + Math.random() * nearPlayers;
-    const x = Math.cos(angle) * dist;
-    const z = 42 + Math.sin(angle) * dist;
-    const h = surfaceHeightAt(x, z);
-    if (h >= 1.2 && h < 14) return { x, y: h, z };
-  }
-  return { x: 18 + idx * 4, y: surfaceHeightAt(18 + idx * 4, 62), z: 62 };
+// Fixed deterministic spawn positions across the island network (no random spawning!)
+const FIXED_SPAWN_POINTS: Array<[number, number]> = [
+  [0, 68],      // Player 1 primary spawn clearing overlooking road & houses
+  [8, 66],      // Squad slot 2
+  [-8, 66],     // Squad slot 3
+  [0, 56],      // Squad slot 4
+  [-56, 86],    // Mainland South-West road
+  [64, 88],     // Mainland South-East road
+  [124, 18],    // Mainland East highway
+  [92, -78],    // Mainland North-East highway
+  [-12, -132],  // Mainland North bridge approach
+  [-102, -52],  // Mainland West Oakhaven road
+  [-106, 28],   // Mainland West ring road
+  [-10, -304],  // North Ice Mountain base
+  [334, 14],    // East Arid Depot road
+  [-274, 248],  // SW Coral Atoll road
+  [-296, -242], // NW Emerald Camp Island
+  [334, -278],  // NE Ironhaven Concrete District
+];
+
+function getSafeSpawnPoint(_room: RoomInternal, idx: number, isFirstPlayer = false): { x: number; y: number; z: number } {
+  const pick = isFirstPlayer ? FIXED_SPAWN_POINTS[0] : FIXED_SPAWN_POINTS[idx % FIXED_SPAWN_POINTS.length];
+  const x = pick[0];
+  const z = pick[1];
+  return { x, y: surfaceHeightAt(x, z), z };
 }
 
 function serializeRoom(room: RoomInternal): RoomFullSnapshot {
@@ -557,9 +598,9 @@ function startMatchInRoom(room: RoomInternal): void {
   const effectiveBots = room.mode === 'explore' ? 0 : room.botsCount;
   for (let b = 0; b < effectiveBots; b++) {
     const botId = `bot_${b + 1}`;
-    const sp = getSafeSpawnPoint(room, idx++, false);
-    const wChoice = WEAPONS[crypto.randomInt(Math.min(18, WEAPONS.length))];
-    const lv = (Math.random() < 0.6 ? 1 : 2) as 1 | 2;
+    const sp = getSafeSpawnPoint(room, 4 + b, false);
+    const wChoice = WEAPONS[b % Math.min(18, WEAPONS.length)];
+    const lv = (b % 3 === 0 ? 2 : 1) as 1 | 2;
     room.entities.set(botId, {
       id: botId,
       playerId: `BOT-${b + 1}`,
@@ -569,7 +610,7 @@ function startMatchInRoom(room: RoomInternal): void {
       x: sp.x,
       y: sp.y,
       z: sp.z,
-      yaw: Math.random() * Math.PI * 2,
+      yaw: Math.atan2(-sp.x, -sp.z),
       pitch: 0,
       vx: 0,
       vz: 0,
@@ -590,12 +631,13 @@ function startMatchInRoom(room: RoomInternal): void {
       damageDealt: 0,
       vehicleId: null,
     });
+    const goalAngle = (b / Math.max(1, effectiveBots)) * Math.PI * 2;
     room.botMem.set(botId, {
-      goalX: room.zone.targetCenterX + (Math.random() - 0.5) * 90,
-      goalZ: room.zone.targetCenterZ + (Math.random() - 0.5) * 90,
-      strafePhase: Math.random() * Math.PI * 2,
-      fireCooldown: 0.7 + Math.random() * 1.4,
-      retargetAt: Date.now() + 4000 + Math.random() * 4000,
+      goalX: room.zone.targetCenterX + Math.cos(goalAngle) * 55,
+      goalZ: room.zone.targetCenterZ + Math.sin(goalAngle) * 55,
+      strafePhase: goalAngle,
+      fireCooldown: 0.9 + (b % 4) * 0.3,
+      retargetAt: Date.now() + 4500 + (b % 4) * 1000,
     });
   }
 
@@ -1226,7 +1268,11 @@ function tickRoom(room: RoomInternal, dt: number): void {
     if (!v.driverId || Math.abs(v.speed) < 3.8) continue;
     const driver = room.entities.get(v.driverId);
     if (!driver) continue;
-    const hitR = v.kind === 'ural_4320' ? 3.2 : v.kind === 'ford_transit' ? 2.75 : 2.45;
+    const hitR =
+      v.kind === 'ural_4320' ? 3.2 :
+      v.kind === 'chevy_silverado' ? 2.9 :
+      v.kind === 'ford_transit' || v.kind === 'chevy_tahoe' || v.kind === 'chevy_trailblazer' ? 2.75 :
+      2.45;
     for (const target of entitiesArr) {
       if (!target.alive || target.id === driver.id || target.vehicleId === v.id) continue;
       if (room.mode === 'friendly' && !target.isBot && !driver.isBot) continue;

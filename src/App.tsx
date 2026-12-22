@@ -23,6 +23,7 @@ import type {
   VehicleNetState,
 } from './game/netTypes';
 import { AURA_ROSTER, AURA_ROSTER_BY_ID, DEFAULT_ROSTER_ID, type AuraRosterId } from './game/roster';
+import { attemptSafeAutoRestart, triggerManualSafeRestart } from './game/safeRecovery';
 import type { HealDef } from './game/weapons';
 
 interface EndedInfo {
@@ -161,11 +162,42 @@ export function App() {
   const previewWeaponRef = useRef<string>(AURA_ROSTER_BY_ID[DEFAULT_ROSTER_ID].defaultWeaponId ?? 'p90');
   const gfxRef = useRef<GraphicsQuality>('high');
 
-  const [bootState, setBootState] = useState<{ active: boolean; progress: number; status: string }>({
+  const returnTimersRef = useRef<number[]>([]);
+  const [bootState, setBootState] = useState<{ active: boolean; progress: number; status: string; returnToLobby?: boolean }>({
     active: true,
     progress: 14,
     status: 'Starting Aura Boyes...',
+    returnToLobby: false,
   });
+
+  const clearReturnTimers = useCallback(() => {
+    for (const id of returnTimersRef.current) window.clearTimeout(id);
+    returnTimersRef.current = [];
+  }, []);
+
+  const showLobbyReturnLoading = useCallback(() => {
+    clearReturnTimers();
+    setBootState({ active: true, progress: 18, status: 'Closing match...', returnToLobby: true });
+    const steps: Array<[number, number, string]> = [
+      [220, 48, 'Preparing lobby artwork...'],
+      [480, 78, 'Syncing squad lobby...'],
+      [740, 100, 'Entering lobby...'],
+    ];
+    for (const [delay, progress, status] of steps) {
+      returnTimersRef.current.push(
+        window.setTimeout(() => {
+          setBootState({ active: true, progress, status, returnToLobby: true });
+        }, delay),
+      );
+    }
+    returnTimersRef.current.push(
+      window.setTimeout(() => {
+        setBootState({ active: false, progress: 100, status: 'Ready', returnToLobby: false });
+      }, 920),
+    );
+  }, [clearReturnTimers]);
+
+  useEffect(() => clearReturnTimers, [clearReturnTimers]);
 
   const [viewport, setViewport] = useState(() => ({
     vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -207,10 +239,11 @@ export function App() {
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
     try {
       const saved = localStorage.getItem('wz_gfx');
-      return saved === 'low' || saved === 'medium' || saved === 'high' ? saved : 'high';
+      if (saved === 'low' || saved === 'medium' || saved === 'high') return saved;
     } catch {
-      return 'high';
+      // ignore storage errors
     }
+    return detectTouchDevice() ? 'low' : 'high';
   });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -431,7 +464,11 @@ export function App() {
           setCurrentRoom(msg.room);
           if (msg.room.phase === 'lobby' && lifecycleCtrl.getPhase() !== 'LobbyState') {
             setEnded(null);
+            setErrorMsg(null);
+            setWebglError(null);
+            setModal('none');
             lifecycleCtrl.returnToLobby();
+            showLobbyReturnLoading();
           }
           break;
         case 'match_started': {
@@ -559,11 +596,20 @@ export function App() {
           onSendVehicleRoadkill: (vehicleId, targetId, speed) =>
             net.send({ type: 'vehicle_roadkill', vehicleId, targetId, speed }),
           onWebglContextLost: (lost) => {
+            if (lost) {
+              attemptSafeAutoRestart('WebGL graphics context lost');
+            }
             setWebglError(
               lost
-                ? '3D graphics context was interrupted. Return to lobby or reload to recover.'
+                ? '3D graphics context was interrupted. Return to lobby or tap Safe Restart to recover.'
                 : null,
             );
+          },
+          onFatalError: (reason) => {
+            const restarting = attemptSafeAutoRestart(reason);
+            if (!restarting) {
+              setWebglError(`${reason} Tap Safe Restart to reload cleanly.`);
+            }
           },
         });
       } catch {
@@ -669,10 +715,6 @@ export function App() {
     const lifecycleCtrl = lifecycleRef.current;
     if (!net || !lifecycleCtrl) return;
 
-    if (isTouchDevice && !document.fullscreenElement) {
-      void enterFullscreenAndLandscape();
-    }
-
     setErrorMsg(null);
     lastLaunchParamsRef.current = { kind: 'quick', playerName, mode };
     quickSoloPendingRef.current = true;
@@ -705,16 +747,12 @@ export function App() {
     });
 
     void runMatchLoadFlow(mode, payloadPromise);
-  }, [enterFullscreenAndLandscape, isTouchDevice, playerId, runMatchLoadFlow]);
+  }, [playerId, runMatchLoadFlow]);
 
   const handleHostStartMatch = useCallback((mode: MapMode) => {
     const net = netRef.current;
     const lifecycleCtrl = lifecycleRef.current;
     if (!net || !lifecycleCtrl) return;
-
-    if (isTouchDevice && !document.fullscreenElement) {
-      void enterFullscreenAndLandscape();
-    }
 
     lastLaunchParamsRef.current = { kind: 'host', mode };
     if (payloadTimeoutRef.current !== null) {
@@ -734,14 +772,18 @@ export function App() {
 
     net.send({ type: 'start_match' });
     void runMatchLoadFlow(mode, payloadPromise);
-  }, [enterFullscreenAndLandscape, isTouchDevice, runMatchLoadFlow]);
+  }, [runMatchLoadFlow]);
 
   const handleCancelLoad = useCallback(() => {
     netRef.current?.send({ type: 'leave_room' });
     setCurrentRoom(null);
     setEnded(null);
+    setErrorMsg(null);
+    setWebglError(null);
+    setModal('none');
     lifecycleRef.current?.returnToLobby();
-  }, []);
+    showLobbyReturnLoading();
+  }, [showLobbyReturnLoading]);
 
   const handleRetryLoad = useCallback(() => {
     const params = lastLaunchParamsRef.current;
@@ -765,8 +807,12 @@ export function App() {
     netRef.current?.send({ type: 'leave_room' });
     setCurrentRoom(null);
     setEnded(null);
+    setErrorMsg(null);
+    setWebglError(null);
+    setModal('none');
     lifecycleRef.current?.returnToLobby();
-  }, []);
+    showLobbyReturnLoading();
+  }, [showLobbyReturnLoading]);
 
   const handleTouchAction = useCallback((action: string) => {
     const w = worldRef.current;
@@ -823,7 +869,8 @@ export function App() {
             }}
           >
             <MatchLoadingScreen
-              bootMode
+              bootMode={!bootState.returnToLobby}
+              returnToLobby={Boolean(bootState.returnToLobby)}
               rosterId={rosterId}
               loading={{
                 ...INITIAL_LOADING,
@@ -911,6 +958,7 @@ export function App() {
             onTouchMove={(x, y) => worldRef.current?.setTouchMove(x, y)}
             onTouchLook={(dx, dy) => worldRef.current?.addTouchLook(dx, dy)}
             onTouchAction={handleTouchAction}
+            onTouchDrive={(control, active) => worldRef.current?.setTouchDriveControl(control, active)}
           />
         )}
 
@@ -947,10 +995,10 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.location.reload()}
+                  onClick={triggerManualSafeRestart}
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-semibold text-xs"
                 >
-                  <RotateCcw className="w-4 h-4" /> Reload
+                  <RotateCcw className="w-4 h-4" /> Safe Restart
                 </button>
               </div>
             </div>
@@ -1014,44 +1062,25 @@ export function App() {
         )}
       </div>
 
-      {/* Mobile 9:16 Portrait Guard — Aura Boyes plays horizontally in 16:9 */}
+      {/* Non-blocking Mobile Landscape Tip (never locks phone users out of playing) */}
       {showRotatePrompt && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/96 flex items-center justify-center p-6 text-white">
-          <div className="max-w-sm w-full bg-white text-zinc-900 border-2 border-red-600 p-6 space-y-5 text-center shadow-2xl">
-            <div className="w-16 h-16 mx-auto bg-red-600 text-white flex items-center justify-center shadow-lg">
-              <Smartphone className="w-9 h-9 rotate-90" />
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold uppercase tracking-widest text-red-600">
-                16:9 Horizontal Mode
-              </div>
-              <h2
-                className="text-3xl font-bold text-zinc-900 leading-none"
-                style={{ fontFamily: "'Barlow Condensed', sans-serif" }}
-              >
-                ROTATE PHONE TO LANDSCAPE
-              </h2>
-              <p className="text-xs text-zinc-600 leading-relaxed pt-1">
-                Aura Boyes is built for wide 16:9 horizontal gameplay. Rotate your device sideways or enter Fullscreen Landscape below.
-              </p>
-            </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => void enterFullscreenAndLandscape()}
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 bg-red-600 hover:bg-red-700 text-white font-bold text-xs tracking-wider uppercase game-btn shadow-lg"
-              >
-                <Maximize2 className="w-4 h-4" /> Enter Fullscreen & Landscape
-              </button>
-              <button
-                type="button"
-                onClick={() => setPortraitBypassed(true)}
-                className="w-full py-2 px-4 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-semibold text-xs game-btn"
-              >
-                Play in 16:9 Window
-              </button>
-            </div>
-          </div>
+        <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-zinc-950/92 border border-red-500/70 px-3 py-1.5 text-white text-[11px] shadow-xl max-w-[94vw]">
+          <Smartphone className="w-4 h-4 text-red-400 rotate-90 shrink-0" />
+          <span className="truncate">Rotate sideways for wider 16:9 view</span>
+          <button
+            type="button"
+            onClick={() => void enterFullscreenAndLandscape()}
+            className="inline-flex items-center gap-1 px-2 py-1 bg-red-600 hover:bg-red-700 text-white font-bold text-[10px] shrink-0"
+          >
+            <Maximize2 className="w-3 h-3" /> Full
+          </button>
+          <button
+            type="button"
+            onClick={() => setPortraitBypassed(true)}
+            className="px-2 py-1 bg-white/15 hover:bg-white/25 text-white font-semibold text-[10px] shrink-0"
+          >
+            OK
+          </button>
         </div>
       )}
     </div>

@@ -10,12 +10,14 @@ import {
   Minimize2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Users,
   X,
   Zap,
 } from 'lucide-react';
+import { attemptSafeAutoRestart, triggerManualSafeRestart } from '../game/safeRecovery';
 import type {
   GraphicsQuality,
   MapMode,
@@ -81,6 +83,7 @@ const GUN_LOBBY_BG = '/assets/aistudio/Gemini_Generated_Image_f0b9d4e04e302c61_0
 const BTN_CHARACTERS_PATH = '/assets/ui/btn_characters.png';
 const BTN_WEAPONS_PATH = '/assets/ui/btn_weapons.png';
 const BTN_START_MATCH_PATH = '/assets/ui/btn_start_match.png';
+const BTN_ROOM_PATH = '/assets/aistudio/make_the_room_button_2f17c1c2_8f8b485e.png';
 
 type GunFilter = 'all' | 'rifle' | 'smg' | 'heavy' | 'pistol';
 
@@ -99,7 +102,15 @@ function WeaponCutoutImage({
   weapon: WeaponDef;
   className?: string;
 }) {
+  const [failed, setFailed] = useState(false);
   const src = weapon.imagePath ?? '/assets/ui/gun_ak47.png';
+  if (failed) {
+    return (
+      <div className={`flex items-center justify-center bg-zinc-800/80 border border-white/15 px-2 py-1 text-[10px] font-bold text-zinc-200 uppercase ${className}`}>
+        {weapon.name}
+      </div>
+    );
+  }
   return (
     <img
       key={weapon.id}
@@ -107,6 +118,10 @@ function WeaponCutoutImage({
       alt={weapon.name}
       draggable={false}
       referrerPolicy="no-referrer"
+      onError={() => {
+        setFailed(true);
+        attemptSafeAutoRestart(`Weapon image failed: ${weapon.id}`);
+      }}
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
       className={`object-contain game-img-locked ${className}`}
@@ -188,6 +203,7 @@ export function LobbyOverlay({
   const [activeView, setActiveView] = useState<'main' | 'characters' | 'weapons' | 'rooms'>('main');
   const [clickedBtn, setClickedBtn] = useState<string | null>(null);
   const [bgFailed, setBgFailed] = useState(false);
+  const [btnFailed, setBtnFailed] = useState<Record<string, boolean>>({});
 
   const activeRoster = AURA_ROSTER_BY_ID[rosterId];
   const isHost = Boolean(currentRoom && youId && currentRoom.hostId === youId);
@@ -295,7 +311,10 @@ export function LobbyOverlay({
           alt=""
           draggable={false}
           referrerPolicy="no-referrer"
-          onError={() => setBgFailed(true)}
+          onError={() => {
+            setBgFailed(true);
+            attemptSafeAutoRestart('Lobby backdrop image failed');
+          }}
           onDragStart={(e) => e.preventDefault()}
           onContextMenu={(e) => e.preventDefault()}
           className={`absolute inset-0 w-full h-full object-cover object-center transition-all duration-300 game-img-locked ${
@@ -350,6 +369,16 @@ export function LobbyOverlay({
             >
               <Users className="w-3.5 h-3.5 text-lime-400" />
               <span>{currentRoom ? `Room ${currentRoom.code}` : `Rooms (${rooms.length})`}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fireClick('safe_restart', triggerManualSafeRestart)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-black/55 hover:bg-red-700/80 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap game-btn"
+              title="Safe Restart (reload if an image or object failed)"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+              <span>Safe Restart</span>
             </button>
 
             <span className="px-2.5 py-1.5 bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-medium text-zinc-200 whitespace-nowrap">
@@ -429,7 +458,42 @@ export function LobbyOverlay({
           </div>
 
           {/* Fixed Bottom-Right Cutout Game Buttons */}
-          <div className="absolute right-[28px] bottom-[20px] z-20 flex items-end gap-[18px]">
+          <div className="absolute right-[28px] bottom-[20px] z-20 flex items-end gap-[14px]">
+            <button
+              type="button"
+              aria-label="Open Server Rooms"
+              onClick={() => fireClick('btn_room', () => setActiveView('rooms'))}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`relative w-[168px] h-[94px] bg-transparent border-0 p-0 game-btn game-surface-locked drop-shadow-[0_10px_20px_rgba(132,204,22,0.4)] ${
+                clickedBtn === 'btn_room' ? 'game-btn-clicked' : ''
+              }`}
+            >
+              {!btnFailed.room ? (
+                <img
+                  src={BTN_ROOM_PATH}
+                  alt="Room"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    setBtnFailed((p) => ({ ...p, room: true }));
+                    attemptSafeAutoRestart('Room button image failed');
+                  }}
+                  onDragStart={(e) => e.preventDefault()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="w-full h-full object-contain game-img-locked"
+                />
+              ) : (
+                <span className="w-full h-full flex items-center justify-center bg-lime-500 border-2 border-white text-zinc-950 font-bold text-xl uppercase tracking-wider" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+                  Room
+                </span>
+              )}
+              {currentRoom && (
+                <span className="absolute -top-1 -right-1 px-1.5 py-0.5 bg-red-600 border border-white text-[9px] font-mono font-bold text-white shadow">
+                  {currentRoom.code}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               aria-label="Open Character Lobby"
@@ -439,15 +503,25 @@ export function LobbyOverlay({
                 clickedBtn === 'btn_characters' ? 'game-btn-clicked' : ''
               }`}
             >
-              <img
-                src={BTN_CHARACTERS_PATH}
-                alt="Characters Loadout"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onDragStart={(e) => e.preventDefault()}
-                onContextMenu={(e) => e.preventDefault()}
-                className="w-full h-full object-contain game-img-locked"
-              />
+              {!btnFailed.chars ? (
+                <img
+                  src={BTN_CHARACTERS_PATH}
+                  alt="Characters Loadout"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    setBtnFailed((p) => ({ ...p, chars: true }));
+                    attemptSafeAutoRestart('Characters button image failed');
+                  }}
+                  onDragStart={(e) => e.preventDefault()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="w-full h-full object-contain game-img-locked"
+                />
+              ) : (
+                <span className="w-full h-full flex items-center justify-center bg-zinc-900/90 border-2 border-white/50 text-xs font-bold uppercase tracking-wider text-white">
+                  Chars
+                </span>
+              )}
             </button>
 
             <button
@@ -459,15 +533,25 @@ export function LobbyOverlay({
                 clickedBtn === 'btn_weapons' ? 'game-btn-clicked' : ''
               }`}
             >
-              <img
-                src={BTN_WEAPONS_PATH}
-                alt="Weapons Armory"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onDragStart={(e) => e.preventDefault()}
-                onContextMenu={(e) => e.preventDefault()}
-                className="w-full h-full object-contain game-img-locked"
-              />
+              {!btnFailed.weapons ? (
+                <img
+                  src={BTN_WEAPONS_PATH}
+                  alt="Weapons Armory"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    setBtnFailed((p) => ({ ...p, weapons: true }));
+                    attemptSafeAutoRestart('Weapons button image failed');
+                  }}
+                  onDragStart={(e) => e.preventDefault()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="w-full h-full object-contain game-img-locked"
+                />
+              ) : (
+                <span className="w-full h-full flex items-center justify-center bg-zinc-900/90 border-2 border-white/50 text-xs font-bold uppercase tracking-wider text-white">
+                  Guns
+                </span>
+              )}
             </button>
 
             <button
@@ -480,15 +564,25 @@ export function LobbyOverlay({
                 clickedBtn === 'btn_start_match' ? 'game-btn-clicked' : ''
               }`}
             >
-              <img
-                src={BTN_START_MATCH_PATH}
-                alt="Start Match"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onDragStart={(e) => e.preventDefault()}
-                onContextMenu={(e) => e.preventDefault()}
-                className="w-full h-full object-contain game-img-locked"
-              />
+              {!btnFailed.start ? (
+                <img
+                  src={BTN_START_MATCH_PATH}
+                  alt="Start Match"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    setBtnFailed((p) => ({ ...p, start: true }));
+                    attemptSafeAutoRestart('Start Match button image failed');
+                  }}
+                  onDragStart={(e) => e.preventDefault()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="w-full h-full object-contain game-img-locked"
+                />
+              ) : (
+                <span className="w-full h-full flex items-center justify-center bg-lime-500 border-2 border-white text-zinc-950 font-bold text-2xl uppercase tracking-wider" style={{ fontFamily: "'Barlow Condensed', sans-serif" }}>
+                  Start Match
+                </span>
+              )}
             </button>
           </div>
         </>
@@ -568,6 +662,7 @@ export function LobbyOverlay({
                       alt={fighter.name}
                       draggable={false}
                       referrerPolicy="no-referrer"
+                      onError={() => attemptSafeAutoRestart(`Roster thumb failed: ${fighter.id}`)}
                       onContextMenu={(e) => e.preventDefault()}
                       className="w-full h-full object-cover object-top scale-125 game-img-locked"
                     />

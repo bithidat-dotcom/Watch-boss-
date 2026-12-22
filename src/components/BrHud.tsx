@@ -20,6 +20,7 @@ interface BrHudProps {
   onTouchMove: (x: number, y: number) => void;
   onTouchLook: (dx: number, dy: number) => void;
   onTouchAction: (action: 'fireStart' | 'fireEnd' | 'adsToggle' | 'jump' | 'sit' | 'lay' | 'roll' | 'reload' | 'interact' | 'heal' | 'skill') => void;
+  onTouchDrive?: (control: 'gas' | 'brake' | 'handbrake' | 'left' | 'right', active: boolean) => void;
 }
 
 function VirtualJoystick({ onMove }: { onMove: (x: number, y: number) => void }) {
@@ -98,6 +99,7 @@ export function BrHud({
   onTouchMove,
   onTouchLook,
   onTouchAction,
+  onTouchDrive,
 }: BrHudProps) {
   const miniRef = useRef<HTMLCanvasElement | null>(null);
   const lookTouchRef = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -233,6 +235,26 @@ export function BrHud({
         />
       )}
 
+      {/* Subtle water immersion overlay */}
+      {hud.inWater && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background: 'linear-gradient(to top, rgba(8,145,178,0.28) 0%, rgba(14,116,144,0.08) 65%, transparent 100%)',
+            boxShadow: 'inset 0 0 80px rgba(6,182,212,0.3)',
+          }}
+        />
+      )}
+
+      {/* Spawn reveal animation caption */}
+      {hud.spawnAnimating && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 pointer-events-none z-20">
+          <div className="px-4 py-1.5 bg-zinc-950/82 border border-lime-400/60 text-lime-300 font-mono text-xs font-bold tracking-widest uppercase shadow-xl">
+            Spawning Into Map...
+          </div>
+        </div>
+      )}
+
       {/* Top Left: Killfeed & Blue Zone Alert */}
       <div className="absolute top-3 left-3 space-y-2 max-w-md">
         <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
@@ -366,7 +388,7 @@ export function BrHud({
             <span className="text-white">{hud.nearbyPrompt.label}</span>
           </div>
         )}
-        {!hud.pointerLocked && !hud.inVehicle && (
+        {!hud.pointerLocked && !hud.inVehicle && !isTouchDevice && (
           <div className="text-[11px] font-mono text-stone-300 bg-zinc-950/75 border border-white/10 px-3 py-1">
             Click viewport to lock mouse aim
           </div>
@@ -490,7 +512,7 @@ export function BrHud({
       )}
 
       {/* Touch Controls (shown on phones/tablets even in wide 16:9 landscape!) */}
-      {isTouchDevice && (
+      {isTouchDevice && !hud.inVehicle && (
         <>
           {/* Mobile Touch Look Surface (Right Half) */}
           <div
@@ -510,19 +532,39 @@ export function BrHud({
             onPointerCancel={() => { lookTouchRef.current = null; }}
           />
 
-          {/* Left Thumb: Analog Virtual Joystick */}
-          <div className="absolute bottom-24 left-4 pointer-events-auto z-20">
+          {/* Left Thumb: Sprint + Virtual Joystick */}
+          <div className="absolute bottom-20 left-3 flex flex-col items-start gap-2 pointer-events-auto z-20">
+            <button
+              type="button"
+              onPointerDown={() => onTouchMove(0, -1)}
+              onPointerUp={() => onTouchMove(0, 0)}
+              onPointerCancel={() => onTouchMove(0, 0)}
+              className="px-3.5 py-2.5 min-h-[44px] bg-amber-500/90 active:bg-amber-400 text-zinc-950 font-bold text-xs border border-white/70 shadow-lg touch-none"
+            >
+              RUN
+            </button>
             <VirtualJoystick onMove={onTouchMove} />
           </div>
 
-          {/* Right Thumb: Fire, Skill (Nahiyan Football Kick), ADS, Reload & Stance */}
-          <div className="absolute bottom-24 right-3 flex flex-col items-end gap-2 pointer-events-auto z-20">
+          {/* Right Thumb: Fire, Skill, Use/Car, Heal, ADS, Reload, Jump & Stance */}
+          <div className="absolute bottom-20 right-3 flex flex-col items-end gap-2 pointer-events-auto z-20">
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onTouchAction('interact')}
+                className={`min-w-[56px] min-h-[48px] px-2.5 rounded-full font-bold text-[10px] border-2 shadow-lg active:scale-95 transition-transform touch-none ${
+                  hud.nearbyPrompt
+                    ? 'bg-amber-400 text-zinc-950 border-white animate-pulse'
+                    : 'bg-zinc-900/85 text-white border-white/50'
+                }`}
+              >
+                {hud.nearbyPrompt?.key === 'F' ? 'CAR' : 'USE'}
+              </button>
               <button
                 type="button"
                 onClick={() => onTouchAction('skill')}
                 disabled={hud.skillCooldown > 0}
-                className="w-14 h-14 rounded-full bg-white text-zinc-900 font-bold text-[10px] border-2 shadow-lg flex flex-col items-center justify-center disabled:opacity-65 active:scale-95 transition-transform"
+                className="w-14 h-14 rounded-full bg-white text-zinc-900 font-bold text-[10px] border-2 shadow-lg flex flex-col items-center justify-center disabled:opacity-65 active:scale-95 transition-transform touch-none"
                 style={{
                   borderColor: hud.skillAccentHex,
                   boxShadow: hud.skillCooldown <= 0 ? `0 0 18px ${hud.skillAccentHex}88` : undefined,
@@ -536,18 +578,87 @@ export function BrHud({
                 onPointerDown={() => onTouchAction('fireStart')}
                 onPointerUp={() => onTouchAction('fireEnd')}
                 onPointerCancel={() => onTouchAction('fireEnd')}
-                className="w-18 h-18 rounded-full bg-red-600 text-white font-bold text-sm border-2 border-white shadow-xl active:scale-95 transition-transform"
+                className="w-18 h-18 rounded-full bg-red-600 text-white font-bold text-sm border-2 border-white shadow-xl active:scale-95 transition-transform touch-none"
               >
                 FIRE
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              <button onClick={() => onTouchAction('adsToggle')} className="px-2 py-1.5 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">ADS</button>
-              <button onClick={() => onTouchAction('reload')} className="px-2 py-1.5 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">RLD</button>
-              <button onClick={() => onTouchAction('jump')} className="px-2 py-1.5 bg-white/90 text-zinc-900 font-semibold border border-zinc-300 text-[10px]">JMP</button>
-              <button onClick={() => onTouchAction('sit')} className="px-2 py-1.5 bg-zinc-950/80 text-white border border-white/25 text-[10px]">SIT</button>
-              <button onClick={() => onTouchAction('lay')} className="px-2 py-1.5 bg-zinc-950/80 text-white border border-white/25 text-[10px]">LAY</button>
-              <button onClick={() => onTouchAction('roll')} className="px-2 py-1.5 bg-zinc-950/80 text-white border border-white/25 text-[10px]">ROLL</button>
+            <div className="grid grid-cols-4 gap-1.5">
+              <button type="button" onClick={() => onTouchAction('heal')} className="min-w-[46px] min-h-[44px] px-2 bg-emerald-600/90 text-white font-bold border border-emerald-200/70 text-[10px] touch-none">HEAL</button>
+              <button type="button" onClick={() => onTouchAction('adsToggle')} className="min-w-[46px] min-h-[44px] px-2 bg-white/90 text-zinc-900 font-bold border border-zinc-300 text-[10px] touch-none">ADS</button>
+              <button type="button" onClick={() => onTouchAction('reload')} className="min-w-[46px] min-h-[44px] px-2 bg-white/90 text-zinc-900 font-bold border border-zinc-300 text-[10px] touch-none">RLD</button>
+              <button type="button" onClick={() => onTouchAction('jump')} className="min-w-[46px] min-h-[44px] px-2 bg-white/90 text-zinc-900 font-bold border border-zinc-300 text-[10px] touch-none">JMP</button>
+              <button type="button" onClick={() => onTouchAction('sit')} className="min-w-[46px] min-h-[44px] px-2 bg-zinc-950/85 text-white border border-white/30 text-[10px] touch-none">SIT</button>
+              <button type="button" onClick={() => onTouchAction('lay')} className="min-w-[46px] min-h-[44px] px-2 bg-zinc-950/85 text-white border border-white/30 text-[10px] touch-none">LAY</button>
+              <button type="button" onClick={() => onTouchAction('roll')} className="min-w-[46px] min-h-[44px] px-2 bg-zinc-950/85 text-white border border-white/30 text-[10px] touch-none col-span-2">ROLL</button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Vehicle Touch Controls (dedicated steering & pedals when driving on mobile) */}
+      {isTouchDevice && hud.inVehicle && (
+        <>
+          <div className="absolute bottom-24 left-4 flex items-center gap-2.5 pointer-events-auto z-20">
+            <button
+              type="button"
+              onPointerDown={() => onTouchDrive?.('left', true)}
+              onPointerUp={() => onTouchDrive?.('left', false)}
+              onPointerCancel={() => onTouchDrive?.('left', false)}
+              className="w-16 h-16 rounded-full bg-zinc-950/85 active:bg-amber-500 active:text-zinc-950 text-white font-bold text-lg border-2 border-white/70 shadow-xl touch-none"
+            >
+              ◀
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => onTouchDrive?.('right', true)}
+              onPointerUp={() => onTouchDrive?.('right', false)}
+              onPointerCancel={() => onTouchDrive?.('right', false)}
+              className="w-16 h-16 rounded-full bg-zinc-950/85 active:bg-amber-500 active:text-zinc-950 text-white font-bold text-lg border-2 border-white/70 shadow-xl touch-none"
+            >
+              ▶
+            </button>
+          </div>
+
+          <div className="absolute bottom-24 right-4 flex flex-col items-end gap-2 pointer-events-auto z-20">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onTouchAction('interact')}
+                className="min-h-[46px] px-4 bg-white text-zinc-950 font-bold text-xs border-2 border-red-600 shadow-lg touch-none"
+              >
+                EXIT CAR
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => onTouchDrive?.('handbrake', true)}
+                onPointerUp={() => onTouchDrive?.('handbrake', false)}
+                onPointerCancel={() => onTouchDrive?.('handbrake', false)}
+                className="min-h-[46px] px-4 bg-amber-500/95 active:bg-amber-400 text-zinc-950 font-bold text-xs border-2 border-white/80 shadow-lg touch-none"
+              >
+                DRIFT
+              </button>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onPointerDown={() => onTouchDrive?.('brake', true)}
+                onPointerUp={() => onTouchDrive?.('brake', false)}
+                onPointerCancel={() => onTouchDrive?.('brake', false)}
+                className="w-18 h-16 bg-red-600/95 active:bg-red-500 text-white font-bold text-xs border-2 border-white shadow-xl touch-none"
+              >
+                BRAKE
+                <div className="text-[9px] font-normal opacity-90">REV</div>
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => onTouchDrive?.('gas', true)}
+                onPointerUp={() => onTouchDrive?.('gas', false)}
+                onPointerCancel={() => onTouchDrive?.('gas', false)}
+                className="w-20 h-20 bg-lime-500 active:bg-lime-400 text-zinc-950 font-bold text-sm border-2 border-white shadow-xl touch-none"
+              >
+                GAS
+              </button>
             </div>
           </div>
         </>
